@@ -3917,6 +3917,7 @@ IMPORTANT:
             vulnServer: selection.vulnServer,
             vulnDeps: selection.vulnDeps,
             nvdKey: selection.nvdKey,
+            codeScan: selection.codeScan,
           });
         }}
       />

@@ -73,6 +73,7 @@ export interface VulnScanOverrides {
   vulnClient?: boolean;
   vulnServer?: boolean;
   vulnDeps?: boolean;
+  codeScan?: boolean; // gitleaks (tree + git history) + semgrep, needs Docker
 }
 
 export interface WebVulnScanOverrides {

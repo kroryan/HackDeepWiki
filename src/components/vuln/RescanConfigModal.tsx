@@ -13,6 +13,7 @@ export interface RescanSelection {
   vulnServer?: boolean;
   vulnDeps?: boolean;
   nvdKey?: string;
+  codeScan?: boolean;
   // website scan only
   enableDeepScan?: boolean;
 }
@@ -55,6 +56,7 @@ export default function RescanConfigModal({
   const [localVulnDeps, setLocalVulnDeps] = useState(vulnDeps);
   const [localNvdKey, setLocalNvdKey] = useState(nvdKey);
   const [localDeepScan, setLocalDeepScan] = useState(enableDeepScan);
+  const [localCodeScan, setLocalCodeScan] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -79,7 +81,7 @@ export default function RescanConfigModal({
       isCustomModel: localIsCustomModel,
       customModel: localCustomModel,
       ...(variant === 'dependency'
-        ? { vulnClient: localVulnClient, vulnServer: localVulnServer, vulnDeps: localVulnDeps, nvdKey: localNvdKey }
+        ? { vulnClient: localVulnClient, vulnServer: localVulnServer, vulnDeps: localVulnDeps, nvdKey: localNvdKey, codeScan: localCodeScan }
         : { enableDeepScan: localDeepScan }),
     });
     onClose();
@@ -151,6 +153,22 @@ export default function RescanConfigModal({
                     className="h-4 w-4 rounded border-[var(--border-color)] accent-[var(--accent-primary)]"
                   />
                   Dependency vulnerabilities
+                </label>
+                <label className="flex items-start gap-2 text-sm text-[var(--foreground)] cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={localCodeScan}
+                    onChange={(e) => setLocalCodeScan(e.target.checked)}
+                    className="h-4 w-4 rounded border-[var(--border-color)] accent-[var(--accent-primary)] mt-0.5"
+                  />
+                  <span>
+                    <span className="text-[var(--accent-primary)]">🐳 Source code scan (Docker)</span>
+                    <span className="block text-xs text-[var(--muted)] font-normal">
+                      Leaked secrets in the code and in the whole git history (gitleaks, values redacted) plus
+                      SAST rules (semgrep: auto + security-audit + OWASP Top 10 + secrets). Requires Docker; the
+                      scan toolkit image is downloaded the first time.
+                    </span>
+                  </span>
                 </label>
                 <div className="pt-2">
                   <label htmlFor="rescan-nvd-key" className="block text-xs font-medium text-[var(--muted)] mb-1">

@@ -259,7 +259,9 @@ export function useRepositorySecurityScans({
     try {
       await streamScan<VulnReport>({
         path: '/ws/vuln_scan',
-        timeoutMs: 10 * 60 * 1000,
+        // the optional source code scan (semgrep over the whole repo + gitleaks
+        // over git history) can take much longer than the dependency lookup
+        timeoutMs: (overrides?.codeScan ? 45 : 10) * 60 * 1000,
         timeoutMessage: 'Vulnerability scan timed out.',
         payload: {
           repo_url: repoUrl || getRepoUrl(effectiveRepoInfo),
@@ -279,6 +281,7 @@ export function useRepositorySecurityScans({
           enable_server: overrides?.vulnServer ?? vulnServerEnabled,
           enable_deps: overrides?.vulnDeps ?? vulnDepsEnabled,
           run_llm: true,
+          enable_code_scan: overrides?.codeScan ?? false,
           excluded_dirs: excludedDirs,
           excluded_files: excludedFiles,
         },

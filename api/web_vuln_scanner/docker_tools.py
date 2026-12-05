@@ -976,6 +976,8 @@ def run_gitleaks(repo_dir: str) -> List[WebFinding]:
             continue
         rule_id = entry.get("RuleID", "unknown")
         file_path = entry.get("File", "")
+        if file_path.startswith("/repo/"):  # --no-git mode reports container paths
+            file_path = file_path[len("/repo/"):]
         line = entry.get("StartLine", "")
         commit = (entry.get("Commit") or "")[:12]
         fingerprint = (rule_id, file_path, line, entry.get("Secret") or entry.get("Match") or "")

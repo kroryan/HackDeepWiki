@@ -176,10 +176,32 @@ def test_semgrep_and_gitleaks_parsing(monkeypatch, tmp_path):
     def fake_report(_bin, _dir, args, _timeout):
         calls.append(args)
         leak = {"RuleID": "aws-access-token", "File": "cfg.py", "StartLine": 2, "Secret": "REDACTED"}
-        return [leak] if "--no-git" in args else [dict(leak), dict(leak, File="old.env", Commit="abcdef1234567890", Date="2024-01-02T00:00:00Z")]
+        return [dict(leak, File="/repo/cfg.py")] if "--no-git" in args else [dict(leak), dict(leak, File="old.env", Commit="abcdef1234567890", Date="2024-01-02T00:00:00Z")]
     monkeypatch.setattr(docker_tools.shutil, "which", lambda _n: "/usr/bin/docker")
     monkeypatch.setattr(docker_tools, "_gitleaks_report", fake_report)
     leaks = docker_tools.run_gitleaks(str(tmp_path))
     assert len(calls) == 2 and len(leaks) == 2
     hist = [x for x in leaks if "history" in x.title][0]
     assert "abcdef123456" in hist.evidence and "Revoke/rotate" in hist.remediation
+
+
+def test_code_scan_runs_even_without_dependency_manifests(monkeypatch, tmp_path):
+    import asyncio
+
+    from api.vuln_scanner.orchestrator import run_vuln_scan
+    from api.web_vuln_scanner import docker_tools
+    from api.web_vuln_scanner.models import WebFinding
+
+    (tmp_path / "app.py").write_text("eval(input())\n")
+
+    async def fake_toolkit(repo_dir, on_progress=None):
+        return [WebFinding(id="semgrep-eval-1", category="exposure", severity="HIGH", title="eval",
+                           evidence="app.py:1", remediation="Do not eval input")]
+    monkeypatch.setattr(docker_tools, "run_code_scan_toolkit", fake_toolkit)
+    common = dict(repo_dir=str(tmp_path), repo_url="x", repo_type="local", owner="o", repo="r", language="en",
+                  provider="ollama", model=None, api_key=None, api_endpoint=None, run_llm=False)
+    without = asyncio.run(run_vuln_scan(**common))
+    assert without.code_scan_findings == [] and not without.code_scan_ran
+    report = asyncio.run(run_vuln_scan(**common, enable_code_scan=True))
+    assert report.code_scan_ran and report.code_scan_findings[0]["id"] == "semgrep-eval-1"
+    assert report.remediation_plan["steps"][0]["locations"] == ["app.py:1"]

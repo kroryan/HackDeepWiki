@@ -86,11 +86,14 @@ async def run_vuln_scan(
     deps: List[Dependency] = await asyncio.to_thread(
         dep_parser.parse_dependencies, repo_dir, excluded_dirs, excluded_files,
     )
-    if not deps:
+    if not deps and not enable_code_scan:
         await _p("No supported dependency manifests found.", 100)
         return _empty_report(repo_url, repo_type, owner, repo, language,
                              provider, model)
-    await _p(f"Found {len(deps)} dependencies. Querying OSV.dev…", 20)
+    if deps:
+        await _p(f"Found {len(deps)} dependencies. Querying OSV.dev…", 20)
+    else:
+        await _p("No dependency manifests found; continuing with the source code scan.", 20)
 
     # --- Stage 2: OSV (+NVD enrichment) ----------------------------------
     enricher = nvd_client.make_enricher(nvd_key) if nvd_key else None

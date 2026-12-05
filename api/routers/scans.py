@@ -127,6 +127,7 @@ async def ws_vuln_scan(websocket: WebSocket):
             enable_server=bool(payload.get("enable_server", True)),
             enable_deps=bool(payload.get("enable_deps", True)),
             run_llm=bool(payload.get("run_llm", True)),
+            enable_code_scan=bool(payload.get("enable_code_scan", False)),
             on_progress=on_progress,
         )
         report_dict = report.to_dict()

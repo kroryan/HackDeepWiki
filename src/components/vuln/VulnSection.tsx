@@ -14,6 +14,9 @@ import VulnGraph3D from './VulnGraph3D';
 import VulnRemediationPlan from './VulnRemediationPlan';
 import VulnExploitationPlan, { ExploitationItem } from './VulnExploitationPlan';
 import ScanReleaseSelector from './ScanReleaseSelector';
+import WebFindingCard from './WebFindingCard';
+import WebFindingDetailDrawer from './WebFindingDetailDrawer';
+import { WebFinding } from './webTypes';
 
 interface Props {
   report: VulnReport | null;
@@ -28,7 +31,7 @@ interface Props {
   onDeleteVersion?: (version: number) => void;
 }
 
-type Tab = 'client' | 'server' | 'dependencies' | 'graph' | 'solutions' | 'exploitation';
+type Tab = 'client' | 'server' | 'dependencies' | 'code' | 'graph' | 'solutions' | 'exploitation';
 
 export default function VulnSection({
   report, status, progressMessage, progressPercent, errorMessage, onRetry,
@@ -36,6 +39,7 @@ export default function VulnSection({
 }: Props) {
   const [tab, setTab] = useState<Tab>('client');
   const [selected, setSelected] = useState<CVEFinding | null>(null);
+  const [selectedCode, setSelectedCode] = useState<WebFinding | null>(null);
 
   const enabledTabs = useMemo<Tab[]>(() => {
     if (!report) return ['client', 'server', 'dependencies', 'graph'];
@@ -43,6 +47,7 @@ export default function VulnSection({
     if (report.client_findings.length) t.push('client');
     if (report.server_findings.length) t.push('server');
     if (report.dependency_findings.length) t.push('dependencies');
+    if (report.code_scan_ran || report.code_scan_findings?.length) t.push('code');
     t.push('graph');
     if (report.remediation_plan?.steps?.length) t.push('solutions');
     if (report.all_findings.some((f) => f.ai_exploitability)) t.push('exploitation');
@@ -150,6 +155,18 @@ export default function VulnSection({
             setSelected(f);
           }}
         />
+      ) : activeTab === 'code' ? (
+        codeFindings(report).length === 0 ? (
+          <div className="p-6 rounded-md border border-[var(--border-color)] bg-[var(--card-bg)] text-sm text-[var(--muted)]">
+            The source code scan found no leaked secrets or SAST issues. 🎉
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {codeFindings(report).map((f) => (
+              <WebFindingCard key={f.id} finding={f} onClick={setSelectedCode} />
+            ))}
+          </div>
+        )
       ) : activeTab === 'solutions' ? (
         <VulnRemediationPlan plan={report.remediation_plan} />
       ) : activeTab === 'exploitation' ? (
@@ -178,8 +195,17 @@ export default function VulnSection({
       )}
 
       <VulnDetailDrawer finding={selected} onClose={() => setSelected(null)} />
+      <WebFindingDetailDrawer finding={selectedCode} onClose={() => setSelectedCode(null)} />
     </div>
   );
+}
+
+const SEV_ORDER: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
+
+function codeFindings(report: VulnReport): WebFinding[] {
+  return ((report.code_scan_findings ?? []) as unknown as WebFinding[])
+    .slice()
+    .sort((a, b) => (SEV_ORDER[a.severity] ?? 5) - (SEV_ORDER[b.severity] ?? 5));
 }
 
 function tabLabel(t: Tab, report: VulnReport): string {
@@ -187,6 +213,7 @@ function tabLabel(t: Tab, report: VulnReport): string {
     case 'client': return `🖥️ Client (${report.client_findings.length})`;
     case 'server': return `🔒 Server (${report.server_findings.length})`;
     case 'dependencies': return `📦 Dependencies (${report.dependency_findings.length})`;
+    case 'code': return `🧬 Code & secrets (${report.code_scan_findings?.length ?? 0})`;
     case 'graph': return `🕸️ Graph`;
     case 'solutions': return `🛠️ Solutions`;
     case 'exploitation': return `⚔️ Exploitation`;
