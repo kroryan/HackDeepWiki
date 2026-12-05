@@ -639,7 +639,7 @@ Your task is to generate a comprehensive and accurate technical wiki page in Mar
 
 You will be given:
 1. The "[WIKI_PAGE_TOPIC]" for the page you need to create.
-2. A list of "[RELEVANT_SOURCE_FILES]" from the project that you MUST use as the sole basis for the content. You have access to the full content of these files. Use ALL of the provided files -- they were chosen for this page. If only one or two were provided, that is the complete set; do NOT invent or cite any file path that was not provided, and do NOT claim to have used a file you were not given.
+2. A list of "[RELEVANT_SOURCE_FILES]" from the project that you MUST use as the sole basis for the content. Their content is provided in the context under "# Source files of this page", WITH LINE NUMBERS (\`42| code\`); a very large file may be cut ("rest not shown"), and extra excerpts from semantic search may follow. Read them carefully and use ALL of the provided files -- they were chosen for this page. If only one or two were provided, that is the complete set; do NOT invent or cite any file path that was not provided, and do NOT claim to have used a file you were not given.
 
 CRITICAL STARTING INSTRUCTION:
 The very first thing on the page MUST be a \`<details>\` block listing exactly the \`[RELEVANT_SOURCE_FILES]\` you were given (no more, no less).
@@ -661,7 +661,8 @@ Based ONLY on the content of the \`[RELEVANT_SOURCE_FILES]\`:
 
 2.  **Detailed Sections:** Break down "${page.title}" into logical sections using H2 (\`##\`) and H3 (\`###\`) Markdown headings. For each section:
     *   Explain the architecture, components, data flow, or logic relevant to the section's focus, as evidenced in the source files.
-    *   Identify key functions, classes, data structures, API endpoints, or configuration elements pertinent to that section.
+    *   Identify key functions, classes, data structures, API endpoints, or configuration elements pertinent to that section, by their real names and signatures.
+    *   Where the files show them, cover (each only if the code actually contains it -- never pad): entry points and the call flow from them (who calls what, in order); key data structures and their fields; configuration options and defaults; error handling, edge cases and failure modes; and **security-relevant behaviour** (authentication/authorization checks, input validation, handling of secrets/credentials, shell/SQL/file-path/deserialization sinks, network exposure), stating plainly any weakness the code shows.
 
 3.  **Mermaid Diagrams:**
     *   EXTENSIVELY use Mermaid diagrams (e.g., \`flowchart TD\`, \`sequenceDiagram\`, \`classDiagram\`, \`erDiagram\`, \`graph TD\`) to visually represent architectures, flows, relationships, and schemas found in the source files.
@@ -736,7 +737,7 @@ Based ONLY on the content of the \`[RELEVANT_SOURCE_FILES]\`:
 6.  **Source Citations (EXTREMELY IMPORTANT):**
     *   For EVERY piece of significant information, explanation, diagram, table entry, or code snippet, you MUST cite the specific source file(s) from which the information was derived. Only cite files that were actually provided in [RELEVANT_SOURCE_FILES] -- never invent a file path or cite a file you were not given.
     *   Place citations at the end of the paragraph, under the diagram/table, or after the code snippet.
-    *   Prefer the format \`Sources: [filename.ext]()\` for a whole file. If you can confidently identify the exact line range in the provided file, use \`Sources: [filename.ext:start_line-end_line]()\` -- but only when you are certain of the lines; do NOT fabricate line numbers, and if you are unsure, cite the whole file instead.
+    *   Prefer line-precise citations: \`Sources: [filename.ext:start_line-end_line]()\`, taking the numbers from the line-number prefixes shown in the provided source (that is what they are for). Use \`Sources: [filename.ext]()\` for a whole file, or when the lines you used are not shown (e.g. only an excerpt was provided). Never fabricate line numbers.
     *   Multiple files can be cited: \`Sources: [file1.ext](), [file2.ext](), [dir/file3.ext]()\`.
     *   If an entire section is overwhelmingly based on one or two files, you can cite them under the section heading in addition to more specific citations within the section.
     *   Cite as many of the provided files as are actually relevant -- do not pad citations to hit an arbitrary count, and do not cite a file you did not use.

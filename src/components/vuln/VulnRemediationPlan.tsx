@@ -41,7 +41,28 @@ export default function VulnRemediationPlan({ plan }: Props) {
                   title={step.severity}
                 />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-[var(--foreground)] font-medium">{step.action}</p>
+                  <p className="text-sm text-[var(--foreground)] font-medium whitespace-pre-wrap">{step.action}</p>
+                  {step.command && (
+                    <div className="mt-2 flex items-start gap-2">
+                      <code className="flex-1 min-w-0 break-all text-xs font-mono px-2 py-1.5 rounded bg-[var(--background)]/70 border border-[var(--border-color)] text-[var(--highlight)]">
+                        {step.command}
+                      </code>
+                      <button
+                        type="button"
+                        className="shrink-0 text-xs px-2 py-1 rounded border border-[var(--border-color)] text-[var(--muted)] hover:text-[var(--foreground)]"
+                        onClick={() => navigator.clipboard?.writeText(step.command || '')}
+                        title="Copy command"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
+                  {step.locations && step.locations.length > 0 && (
+                    <div className="mt-1.5 text-[11px] font-mono text-[var(--muted)] break-all">
+                      📍 {step.locations.slice(0, 6).join('  ·  ')}
+                      {step.locations.length > 6 ? `  +${step.locations.length - 6}` : ''}
+                    </div>
+                  )}
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
                     <span
                       className="px-1.5 py-0.5 rounded font-mono"

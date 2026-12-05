@@ -224,7 +224,8 @@ def _parse_package_lock(path: str) -> List[Tuple[str, str, bool]]:
                 continue
             name = key.split("node_modules/")[-1]
             ver = meta.get("version")
-            dev = bool(meta.get("dev")) or bool(meta.get("optional"))
+            # "optional" packages ship to production; only dev/devOptional are dev-only
+            dev = bool(meta.get("dev")) or bool(meta.get("devOptional"))
             if name and isinstance(ver, str) and ver:
                 out.append((name, ver, dev))
         if out:
@@ -478,6 +479,44 @@ def _parse_poetry_lock(path: str) -> List[Tuple[str, str, bool]]:
     return out
 
 
+def _parse_pnpm_lock(path: str) -> List[Tuple[str, str, bool]]:
+    """pnpm-lock.yaml (v5-v9) without a YAML dependency: package keys under
+    ``packages:`` look like ``/name@1.2.3:`` (v6), ``/name/1.2.3:`` (v5) or
+    ``name@1.2.3:`` / ``'@scope/name@1.2.3':`` (v9), optionally followed by a
+    ``(peer@x)`` suffix. ``dev: true`` inside the block marks dev-only (v5-v8)."""
+    out: List[Tuple[str, str, bool]] = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except Exception as exc:
+        logger.debug("pnpm-lock parse failed %s: %s", path, exc)
+        return out
+    key_re = re.compile(r"""^  ['"]?/?((?:@[^/@\s]+/)?[^/@\s'"(]+)[@/]([0-9][^\s'"():]*)""")
+    section = None
+    cur = None
+    for line in lines:
+        if line and not line.startswith(" "):
+            section = line.rstrip(":").strip()
+            cur = None
+            continue
+        if section != "packages":
+            continue
+        if line.startswith("  ") and not line.startswith("   "):
+            m = key_re.match(line)
+            cur = [m.group(1), m.group(2), False] if m else None
+            if cur:
+                out.append(cur)
+        elif cur is not None and line.strip() == "dev: true":
+            cur[2] = True
+    seen = set()
+    result = []
+    for name, ver, dev in out:
+        if (name, ver) not in seen:
+            seen.add((name, ver))
+            result.append((name, ver, dev))
+    return result
+
+
 _SETUP_PY_SPEC_RE = re.compile(r'''["']([A-Za-z0-9_.\-]+)\s*[=<>!~]=?\s*([0-9A-Za-z_.\-+*]+)["']''')
 
 
@@ -520,12 +559,12 @@ def _parse_go_mod(path: str) -> List[Tuple[str, str, bool]]:
         if in_block:
             m = _GO_REQUIRE_RE.match(line)
             if m:
-                # indirect marker "// indirect" is fine, ignored
-                out.append((m.group(1), m.group(2), False))
+                # "// indirect" = pulled in by another module, not imported directly
+                out.append((m.group(1), m.group(2), False, "// indirect" not in line))
         elif line.startswith("require "):
             m = _GO_REQUIRE_RE.match(line[len("require "):])
             if m:
-                out.append((m.group(1), m.group(2), False))
+                out.append((m.group(1), m.group(2), False, "// indirect" not in line))
     return out
 
 
@@ -757,23 +796,30 @@ _FILE_HANDLERS: Dict[str, Tuple["callable", str, int]] = {
     "package.json": (_parse_package_json, "npm", 1),
     "package-lock.json": (_parse_package_lock, "npm", 3),
     "yarn.lock": (_parse_yarn_lock, "npm", 3),
+    "pnpm-lock.yaml": (_parse_pnpm_lock, "npm", 3),
     "requirements.txt": (_parse_requirements, "PyPI", 1),
     "pyproject.toml": (_parse_pyproject, "PyPI", 2),
     "setup.py": (_parse_setup_py, "PyPI", 1),
     "pipfile.lock": (_parse_pipfile_lock, "PyPI", 3),
     "poetry.lock": (_parse_poetry_lock, "PyPI", 3),
+    "uv.lock": (_parse_poetry_lock, "PyPI", 3),  # same [[package]] name/version layout
+    "pdm.lock": (_parse_poetry_lock, "PyPI", 3),
     "go.mod": (_parse_go_mod, "Go", 3),
     "cargo.toml": (_parse_cargo_toml, "crates.io", 1),
     "cargo.lock": (_parse_cargo_lock, "crates.io", 3),
     "pom.xml": (_parse_pom_xml, "Maven", 2),
     "build.gradle": (_parse_build_gradle, "Maven", 2),
+    "build.gradle.kts": (_parse_build_gradle, "Maven", 2),
     "gemfile": (_parse_gemfile, "RubyGems", 1),
     "gemfile.lock": (_parse_gemfile_lock, "RubyGems", 3),
     "composer.json": (_parse_composer_json, "Packagist", 1),
     "composer.lock": (_parse_composer_lock, "Packagist", 3),
     "packages.config": (_parse_packages_config, "NuGet", 2),
 }
-# .csproj handled by extension
+# .csproj handled by extension; requirements variants by name (see _REQUIREMENTS_NAME_RE)
+
+# requirements-dev.txt, requirements_prod.txt, dev-requirements.txt, requirements/base.txt ...
+_REQUIREMENTS_NAME_RE = re.compile(r"^(?:[\w.-]*[-_.])?requirements(?:[-_.][\w.-]*)?\.(?:txt|in)$")
 
 
 def _should_ignore_dir(name: str, excluded: Set[str]) -> bool:
@@ -797,6 +843,11 @@ def parse_dependencies(
 
     # key (ecosystem, name) -> (Dependency, priority)
     merged: Dict[Tuple[str, str], Tuple[Dependency, int]] = {}
+    # Lockfiles often pin SEVERAL versions of one package (npm nests old copies
+    # under node_modules/x/node_modules/y). Each extra exact version is a
+    # separate thing to check -- collapsing them hid vulnerable nested copies.
+    extra_versions: Dict[Tuple[str, str, str], Dependency] = {}
+    declared: Set[Tuple[str, str]] = set()  # declared by a manifest (direct dependency)
     manifests_parsed = 0
 
     def _record(name: str, version: str, ecosystem: str, dev: bool,
@@ -805,6 +856,16 @@ def parse_dependencies(
             return
         key = (ecosystem, name)
         existing = merged.get(key)
+        if (existing is not None and priority == 3 and existing[1] == 3
+                and existing[0].version != version):
+            xkey = (ecosystem, name, version)
+            extra = extra_versions.get(xkey)
+            if extra is None:
+                extra_versions[xkey] = Dependency(name=name, version=version, ecosystem=ecosystem,
+                                                  dev=dev, source_files=[source_file])
+            elif source_file not in extra.source_files:
+                extra.source_files.append(source_file)
+            return
         if existing is None or priority > existing[1]:
             if existing is not None:
                 # merge source files
@@ -837,6 +898,8 @@ def parse_dependencies(
             ext_handler = None
             if lname.endswith(".csproj"):
                 ext_handler = (_parse_csproj, "NuGet", 2)
+            elif not handler and _REQUIREMENTS_NAME_RE.match(lname):
+                ext_handler = (_parse_requirements, "PyPI", 1)
 
             if handler:
                 parser, ecosystem, priority = handler
@@ -851,13 +914,25 @@ def parse_dependencies(
                 logger.debug("parser %s failed on %s: %s", lname, rel, exc)
                 continue
             manifests_parsed += 1
-            for name, version, dev in entries:
+            is_lock = priority == 3 and lname != "go.mod"
+            for entry in entries:
+                name, version, dev = entry[0], entry[1], entry[2]
+                direct = entry[3] if len(entry) > 3 else not is_lock
+                if direct and name:
+                    declared.add((ecosystem, name))
+                if _REQUIREMENTS_NAME_RE.match(lname) and re.search(r"(?:^|[-_.])(?:dev|test|tests|lint|docs|ci)(?:[-_.]|$)", lname):
+                    dev = True
                 _record(name, version, ecosystem, dev, rel, priority)
 
     # Finalise: infer category for each dependency.
     deps: List[Dependency] = []
     for (ecosystem, name), (dep, _prio) in merged.items():
         dep.category = _infer_category(name, ecosystem, dep.source_files, dep.dev)
+        dep.direct = (ecosystem, name) in declared
+        deps.append(dep)
+    for (ecosystem, name, _v), dep in extra_versions.items():
+        dep.category = _infer_category(name, ecosystem, dep.source_files, dep.dev)
+        dep.direct = False  # a second, nested copy is always pulled in by something else
         deps.append(dep)
 
     logger.info("Parsed %d unique dependencies across %d manifests in %s",
@@ -878,10 +953,12 @@ _IMPORT_PATTERNS: Dict[str, "re.Pattern"] = {
     "PyPI": re.compile(r"^\s*(?:import|from)\s+([A-Za-z0-9_\.]+)", re.M),
     "Go": re.compile(r'"([A-Za-z0-9_./\-]+)"'),
     "crates.io": re.compile(r"\buse\s+([A-Za-z0-9_:]+)|extern\s+crate\s+([A-Za-z0-9_]+)"),
-    "Maven": None,  # Java imports use class names, not group:artifact; skip
+    # Java imports name packages, not group:artifact; the groupId is usually the
+    # package prefix (com.fasterxml.jackson.core -> com.fasterxml.jackson.core.*)
+    "Maven": re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z0-9_.]+)", re.M),
     "RubyGems": re.compile(r'\brequire\s+["\']?([^"\'\s;]+)'),
     "Packagist": re.compile(r"\buse\s+([A-Za-z0-9_\\]+)"),
-    "NuGet": None,
+    "NuGet": re.compile(r"^\s*using\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;", re.M),
 }
 
 # file extensions worth grepping per ecosystem
@@ -890,10 +967,10 @@ _SCAN_EXTS: Dict[str, Set[str]] = {
     "PyPI": {".py"},
     "Go": {".go"},
     "crates.io": {".rs"},
-    "Maven": set(),
+    "Maven": {".java", ".kt", ".scala", ".groovy"},
     "RubyGems": {".rb"},
     "Packagist": {".php"},
-    "NuGet": set(),
+    "NuGet": {".cs", ".fs", ".vb"},
 }
 
 
@@ -965,16 +1042,25 @@ def _matches_usage(dep_name: str, ecosystem: str, imported: str,
         # bare subpath import without name? skip
         return False
     if ecosystem == "PyPI":
-        # import pkg / from pkg import x  -- match top-level module
-        return imp.split(".")[0].lower().replace("_", "-") == dep_name.lower().replace("_", "-")
+        # import pkg / from pkg import x -- match the module(s) the distribution
+        # installs (PyYAML -> yaml, Pillow -> PIL, beautifulsoup4 -> bs4, ...)
+        from api.vuln_scanner.evidence import _python_modules
+        low = imp.lower()
+        return any(low == m.lower() or low.startswith(m.lower() + ".") for m in _python_modules(dep_name)) \
+            or imp.split(".")[0].lower().replace("_", "-") == dep_name.lower().replace("_", "-")
     if ecosystem == "Go":
         return imp == dep_name or imp.startswith(dep_name + "/")
     if ecosystem == "crates.io":
-        # use pkg::... or extern crate pkg
-        cand = (imported or "").replace("::", "").strip()
-        return cand.lower() == dep_name.lower() or imp.lower() == dep_name.lower()
+        # use pkg::... or extern crate pkg; crate "foo-bar" is written foo_bar in code
+        cand = (imported or "").strip().lstrip(":").split("::")[0]
+        return cand.lower() == dep_name.lower().replace("-", "_")
     if ecosystem == "RubyGems":
-        return imp.lower() == dep_name.lower()
+        return imp.lower() == dep_name.lower() or imp.lower().startswith(dep_name.lower() + "/")
+    if ecosystem == "Maven":
+        group = dep_name.split(":")[0]
+        return "." in group and (imp == group or imp.startswith(group + "."))
+    if ecosystem == "NuGet":
+        return imp.lower() == dep_name.lower() or imp.lower().startswith(dep_name.lower() + ".")
     if ecosystem == "Packagist":
         # use Vendor\Package -> Vendor/Package
         norm = imp.replace("\\", "/").lower()

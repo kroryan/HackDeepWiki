@@ -20,6 +20,7 @@ the header/cookie/TLS/exposed-path basics independently of this toolkit.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -31,6 +32,14 @@ from typing import Awaitable, Callable, List, Optional
 from urllib.parse import urlparse
 
 from api.web_vuln_scanner.models import WebFinding
+
+
+def _stable_id(*parts: object) -> int:
+    """Deterministic short id. Python's built-in hash() of a str is salted per
+    process (PYTHONHASHSEED), so ids built with it changed on every app
+    restart and a rescan could not be matched to the previous report."""
+    digest = hashlib.sha1("\x1f".join(str(p) for p in parts).encode("utf-8", "replace")).hexdigest()
+    return int(digest[:8], 16) % 100000
 
 logger = logging.getLogger(__name__)
 
@@ -461,7 +470,7 @@ def run_nikto(url: str) -> List[WebFinding]:
             msg = v.get("msg", "")
             if not msg:
                 continue
-            finding_id = v.get("id") or abs(hash(msg)) % 100000
+            finding_id = v.get("id") or _stable_id(msg)
             ref = v.get("references") or ""
             findings.append(WebFinding(
                 id=f"nikto-{finding_id}",
@@ -801,7 +810,7 @@ def run_dalfox(urls_with_params: List[str]) -> List[WebFinding]:
                 continue
             param = entry.get("param", "")
             findings.append(WebFinding(
-                id=f"dalfox-xss-{abs(hash(url + param)) % 100000}",
+                id=f"dalfox-xss-{_stable_id(url, param)}",
                 category="exposure",
                 severity="HIGH",
                 title=f"Reflected/DOM XSS in parameter '{param}'" if param else "XSS finding",
@@ -866,7 +875,7 @@ def _wpscan_vuln_to_finding(vuln: dict, component: str) -> List[WebFinding]:
     cve_ids = refs.get("cve") or []
     cve_id = f"CVE-{cve_ids[0]}" if cve_ids and not str(cve_ids[0]).upper().startswith("CVE") else (cve_ids[0] if cve_ids else None)
     return [WebFinding(
-        id=f"wpscan-{abs(hash(title)) % 100000}",
+        id=f"wpscan-{_stable_id(title)}",
         category="cve" if cve_id else "exposure",
         severity="HIGH",
         title=f"{component}: {title}",
@@ -904,37 +913,25 @@ def _run_tool_with_mount(host_dir: str, args: List[str], timeout: int = _TOOL_TI
         return None
 
 
-def run_gitleaks(repo_dir: str) -> List[WebFinding]:
-    """Scans a local repo clone for leaked secrets (API keys, tokens,
-    credentials committed to git history/working tree).
+_GIT_SAFE_ENV = ["-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=*"]
 
-    gitleaks' ``-r /dev/stdout`` silently writes nothing when its stdout is a
-    pipe (as opposed to a TTY) -- captured empirically: `docker run ...
-    gitleaks -r /dev/stdout` returns a completely empty stdout under
-    `subprocess.run(capture_output=True)` even when leaks are found (and
-    logged to stderr as "leaks found: N"). Like testssl below, we bind-mount
-    a scratch dir and have gitleaks write its report to a real file instead.
-    """
+
+def _gitleaks_report(docker_bin: str, repo_dir: str, mode_args: List[str], timeout: int) -> list:
     import os
     import tempfile
-
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
-        return []
 
     with tempfile.TemporaryDirectory(prefix="fdw-gitleaks-") as tmp_dir:
         try:
             subprocess.run(
-                [docker_bin, "run", "--rm",
+                [docker_bin, "run", "--rm", *_GIT_SAFE_ENV,
                  "-v", f"{repo_dir}:/repo:ro", "-v", f"{tmp_dir}:/out",
-                 IMAGE_NAME, "gitleaks", "detect", "--source", "/repo", "--no-git",
+                 IMAGE_NAME, "gitleaks", *mode_args, "--redact",
                  "-f", "json", "-r", "/out/report.json", "--exit-code", "0"],
-                capture_output=True, text=True, timeout=120,
+                capture_output=True, text=True, timeout=timeout,
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
-            logger.debug("docker_tools: gitleaks run failed: %s", exc)
+            logger.debug("docker_tools: gitleaks %s failed: %s", mode_args[:2], exc)
             return []
-
         result_path = os.path.join(tmp_dir, "report.json")
         if not os.path.isfile(result_path):
             return []
@@ -943,27 +940,70 @@ def run_gitleaks(repo_dir: str) -> List[WebFinding]:
                 entries = json.load(fh)
         except (OSError, json.JSONDecodeError):
             return []
-    if not isinstance(entries, list):
+    return entries if isinstance(entries, list) else []
+
+
+def run_gitleaks(repo_dir: str) -> List[WebFinding]:
+    """Scans a local repo clone for leaked secrets (API keys, tokens,
+    credentials): the working tree AND, when the clone has history, every
+    commit -- a secret "deleted" in a later commit is still public in git
+    history and still has to be rotated.
+
+    gitleaks' ``-r /dev/stdout`` silently writes nothing when its stdout is a
+    pipe (as opposed to a TTY) -- captured empirically: `docker run ...
+    gitleaks -r /dev/stdout` returns a completely empty stdout under
+    `subprocess.run(capture_output=True)` even when leaks are found (and
+    logged to stderr as "leaks found: N"). Like testssl below, we bind-mount
+    a scratch dir and have gitleaks write its report to a real file instead.
+    ``--redact`` keeps the secret values themselves out of the report.
+    """
+    import os
+
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
         return []
 
+    entries = [dict(e, _where="tree") for e in _gitleaks_report(
+        docker_bin, repo_dir, ["detect", "--source", "/repo", "--no-git"], 180)]
+    if os.path.isdir(os.path.join(repo_dir, ".git")):
+        entries += [dict(e, _where="history") for e in _gitleaks_report(
+            docker_bin, repo_dir, ["detect", "--source", "/repo"], 600)]
+
     findings: List[WebFinding] = []
+    seen = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         rule_id = entry.get("RuleID", "unknown")
         file_path = entry.get("File", "")
         line = entry.get("StartLine", "")
+        commit = (entry.get("Commit") or "")[:12]
+        fingerprint = (rule_id, file_path, line, entry.get("Secret") or entry.get("Match") or "")
+        if fingerprint in seen:  # same leak seen in the tree and in history
+            continue
+        seen.add(fingerprint)
+        in_history = entry.get("_where") == "history"
+        where = f"{file_path}:{line}" if line else file_path
+        desc = f"gitleaks found a likely {rule_id} secret in {where}"
+        if in_history and commit:
+            desc += (f", introduced in commit {commit}"
+                     + (f" ({entry.get('Date', '')[:10]})" if entry.get("Date") else "")
+                     + ". It stays readable in git history even if the file was changed later.")
         findings.append(WebFinding(
-            id=f"gitleaks-{rule_id}-{abs(hash(file_path + str(line))) % 100000}",
+            id=f"gitleaks-{rule_id}-{_stable_id(file_path, line, commit)}",
             category="exposure",
-            severity="CRITICAL",
-            title=f"Leaked secret detected: {rule_id}",
-            description=f"gitleaks found a likely {rule_id} secret in {file_path}" + (f" (line {line})" if line else ""),
+            severity="CRITICAL" if not in_history else "HIGH",
+            title=f"Leaked secret detected: {rule_id}" + (" (git history)" if in_history else ""),
+            description=desc,
             url=file_path,
-            evidence=f"{file_path}:{line}" if line else file_path,
+            evidence=where + (f" @ {commit}" if in_history and commit else ""),
             remediation=(
-                "Revoke/rotate the exposed credential immediately, remove it from git history "
-                "(git-filter-repo or BFG), and move secrets to environment variables or a secrets manager."
+                "1. Revoke/rotate the exposed credential at its provider NOW -- assume it is compromised.\n"
+                "2. Check the provider's access logs for use of the leaked credential.\n"
+                "3. Remove it from the code and load it from an environment variable or a secrets manager.\n"
+                "4. Purge it from git history (git filter-repo --replace-text, or BFG) and force-push; ask "
+                "collaborators to re-clone.\n"
+                "5. Add a pre-commit secret scan (gitleaks protect --staged) so it cannot happen again."
             ),
         ))
     return findings
@@ -973,10 +1013,14 @@ def run_semgrep(repo_dir: str) -> List[WebFinding]:
     """Runs semgrep's auto-config rule set (community-maintained SAST rules
     covering OWASP Top 10 patterns across most common languages) against a
     local repo clone."""
+    # auto = language-detected registry rules; the extra packs add the
+    # security-audit (dangerous sinks), OWASP Top 10 and secrets rules that
+    # auto alone leaves out. Rules shared between packs are reported once.
     out = _run_tool_with_mount(repo_dir, [
-        "semgrep", "scan", "--config=auto", "--json", "--quiet",
-        "--timeout", "120", "/repo",
-    ], timeout=180)
+        "semgrep", "scan", "--config=auto", "--config=p/security-audit",
+        "--config=p/owasp-top-ten", "--config=p/secrets", "--json", "--quiet",
+        "--timeout", "60", "--max-target-bytes", "1000000", "/repo",
+    ], timeout=900)
     if not out:
         return []
     try:
@@ -986,28 +1030,64 @@ def run_semgrep(repo_dir: str) -> List[WebFinding]:
 
     severity_map = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
     findings: List[WebFinding] = []
+    seen = set()
     for result in (data.get("results") or []):
         if not isinstance(result, dict):
             continue
         check_id = result.get("check_id", "unknown")
         path = result.get("path", "")
+        if path.startswith("/repo/"):
+            path = path[len("/repo/"):]
         start_line = (result.get("start") or {}).get("line", "")
         extra = result.get("extra") or {}
-        message = extra.get("message", check_id)
-        severity = severity_map.get(str(extra.get("severity", "")).upper(), "MEDIUM")
+        message = (extra.get("message") or check_id).strip()
         metadata = extra.get("metadata") or {}
+        # same code location flagged by the same rule in two packs -> once
+        rule_tail = check_id.rsplit(".", 1)[-1]
+        key = (rule_tail, path, start_line)
+        if key in seen:
+            continue
+        seen.add(key)
+        severity = severity_map.get(str(extra.get("severity", "")).upper(), "MEDIUM")
+        impact = str(metadata.get("impact", "")).upper()
+        confidence = str(metadata.get("confidence", "")).upper()
+        if severity == "HIGH" and impact == "HIGH" and confidence == "HIGH":
+            severity = "CRITICAL"
+        elif confidence == "LOW" and severity in ("HIGH", "MEDIUM"):
+            severity = {"HIGH": "MEDIUM", "MEDIUM": "LOW"}[severity]
         cwe = metadata.get("cwe")
         cwe_ids = cwe if isinstance(cwe, list) else ([cwe] if cwe else [])
+        owasp = metadata.get("owasp")
+        owasp_ids = owasp if isinstance(owasp, list) else ([owasp] if owasp else [])
+        code = str(extra.get("lines") or "").strip()
+        if code == "requires login":  # semgrep hides the line for some registry rules
+            code = ""
+        refs = list(metadata.get("references", []) or [])
+        if metadata.get("source"):
+            refs.append(metadata["source"])
+        autofix = extra.get("fix")
+        remediation = (metadata.get("fix") or "").strip()
+        if autofix:
+            remediation = ((remediation + "\n") if remediation else "") + f"Suggested replacement at {path}:{start_line}: {str(autofix).strip()}"
+        if not remediation:
+            remediation = ("Review the flagged code at " + (f"{path}:{start_line}" if start_line else path)
+                           + ": " + message + " Apply the safe pattern from the rule's references"
+                           + (f" ({', '.join(str(c) for c in cwe_ids[:2])})" if cwe_ids else "") + ".")
+        desc = message
+        if cwe_ids or owasp_ids:
+            desc += " [" + ", ".join(str(c) for c in (cwe_ids + owasp_ids)[:4]) + "]"
+        if confidence:
+            desc += f" Rule confidence: {confidence.lower()}."
         findings.append(WebFinding(
-            id=f"semgrep-{check_id.replace('.', '-')}-{abs(hash(path + str(start_line))) % 100000}",
+            id=f"semgrep-{check_id.replace('.', '-')}-{_stable_id(path, start_line)}",
             category="exposure",
             severity=severity,
-            title=message[:120],
-            description=message + (f" [{', '.join(str(c) for c in cwe_ids)}]" if cwe_ids else ""),
+            title=message.split("\n")[0][:120],
+            description=desc,
             url=path,
-            evidence=f"{path}:{start_line}" if start_line else path,
-            references=metadata.get("references", []) or [],
-            remediation=metadata.get("fix", "") or "Review the flagged code pattern and apply the recommended fix from the semgrep rule.",
+            evidence=(f"{path}:{start_line}" if start_line else path) + (f"  {code[:300]}" if code else ""),
+            references=refs,
+            remediation=remediation,
         ))
     return findings
 

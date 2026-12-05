@@ -1,7 +1,15 @@
 'use client';
 
 import React from 'react';
-import { CVEFinding } from './types';
+import { CVEFinding, Reachability } from './types';
+
+const REACH: Record<Reachability, { label: string; color: string }> = {
+  vulnerable_symbol_used: { label: 'Vulnerable function used', color: '#dc2626' },
+  imported: { label: 'Package imported', color: '#ea580c' },
+  imported_symbol_not_seen: { label: 'Imported, vulnerable function not seen', color: '#ca8a04' },
+  not_imported: { label: 'Not imported by the code', color: '#16a34a' },
+  unknown: { label: 'Reachability unknown', color: '#64748b' },
+};
 import { severityColor } from './config/colors';
 
 interface Props {
@@ -46,6 +54,19 @@ export default function VulnDetailDrawer({ finding, onClose }: Props) {
               {finding.dev && (
                 <span className="text-[10px] text-[var(--muted)] border border-[var(--border-color)] rounded px-1">
                   dev dependency
+                </span>
+              )}
+              {finding.direct === false && (
+                <span className="text-[10px] text-[var(--muted)] border border-[var(--border-color)] rounded px-1">
+                  transitive
+                </span>
+              )}
+              {finding.reachability && REACH[finding.reachability] && (
+                <span
+                  className="text-[10px] font-semibold rounded px-1.5 py-0.5"
+                  style={{ color: REACH[finding.reachability].color, backgroundColor: `${REACH[finding.reachability].color}22` }}
+                >
+                  {REACH[finding.reachability].label}
                 </span>
               )}
             </div>
@@ -99,15 +120,53 @@ export default function VulnDetailDrawer({ finding, onClose }: Props) {
             </Field>
           )}
 
+          {finding.upgrade_command && (
+            <Field label="Fix command">
+              <code className="block break-all font-mono text-xs bg-[var(--background)]/60 p-2 rounded text-[var(--highlight)]">
+                {finding.upgrade_command}
+              </code>
+            </Field>
+          )}
+
+          {finding.cvss_vector && (
+            <Field label="CVSS vector">
+              <span className="font-mono text-[11px] break-all">{finding.cvss_vector}</span>
+            </Field>
+          )}
+
           {finding.summary && (
             <Field label="Summary">{finding.summary}</Field>
           )}
 
+          {finding.vulnerable_symbols && finding.vulnerable_symbols.length > 0 && (
+            <Field label="Vulnerable functions (advisory)">
+              <span className="font-mono text-xs">{finding.vulnerable_symbols.join(', ')}</span>
+            </Field>
+          )}
+
+          {finding.usage_evidence && finding.usage_evidence.length > 0 && (
+            <Field label="🔎 Code evidence">
+              <div className="flex flex-col gap-1">
+                {finding.usage_evidence.map((h) => (
+                  <div key={`${h.file}:${h.line}:${h.kind}`} className="font-mono text-[11px]">
+                    <span className={h.kind === 'symbol' ? 'text-red-500 font-semibold' : 'text-[var(--muted)]'}>
+                      {h.file}:{h.line}
+                    </span>{' '}
+                    <span className="text-[var(--muted)]">[{h.kind === 'symbol' ? `vulnerable: ${h.symbol}` : h.kind}]</span>
+                    <div className="break-all text-[var(--foreground)]/80">{h.code}</div>
+                  </div>
+                ))}
+              </div>
+            </Field>
+          )}
+
+          <AiField label="🧭 Reachability" text={finding.ai_reachability || ''} />
           <AiField label="📊 Impact analysis" text={finding.ai_impact_analysis} />
           <AiField label="🎯 Attack vector" text={finding.ai_exploit_vector} />
           <AiField label="⚔️ Exploitability" text={finding.ai_exploitability} />
           <AiField label="🗺️ Exploitation plan" text={finding.ai_exploit_plan} mono />
           <AiField label="🛠️ Remediation" text={finding.ai_remediation} />
+          <AiField label="✅ Verify the fix" text={finding.ai_verification || ''} />
 
           {finding.ai_priority > 0 && (
             <Field label="🎯 AI priority">

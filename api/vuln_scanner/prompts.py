@@ -32,10 +32,23 @@ SYSTEM_PROMPT = (
     "You are a senior application security engineer. You analyse known CVEs "
     "in the context of a SPECIFIC codebase and judge how each vulnerability "
     "actually affects THAT application (not the generic advisory text). You "
-    "are precise, concrete, and never invent facts. If you cannot tell "
-    "whether a vulnerable code path is reachable, say so explicitly. You "
-    "always answer as a single valid JSON array and nothing else."
+    "ground every claim in the code evidence you are given (file:line), you "
+    "are precise and concrete, and you never invent files, functions or "
+    "versions. If you cannot tell whether a vulnerable code path is reachable, "
+    "say so explicitly and say what to check. You always answer as a single "
+    "valid JSON array and nothing else."
 )
+
+
+def _evidence_block(f: CVEFinding, limit: int = 10) -> str:
+    ev = f.usage_evidence or []
+    if not ev:
+        return "  (no import of this package found in the scanned source)"
+    lines = []
+    for h in ev[:limit]:
+        tag = {"symbol": f"VULNERABLE SYMBOL {h.get('symbol', '')}", "use": "use", "import": "import"}.get(h.get("kind"), h.get("kind"))
+        lines.append(f"  - {h.get('file')}:{h.get('line')} [{tag}] {h.get('code')}")
+    return "\n".join(lines)
 
 
 def build_analysis_prompt(
@@ -44,21 +57,34 @@ def build_analysis_prompt(
     language: str,
 ) -> str:
     """Build the user prompt for one batch of findings."""
+    from api.vuln_scanner.cvss import describe_vector
+    from api.vuln_scanner.evidence import REACHABILITY_TEXT
+
     lang = language_name(language)
     blocks: List[str] = []
     for f in findings:
-        refs = "\n".join(f"  - {r}" for r in f.references[:4]) or "  (none)"
-        usage = ", ".join(f.usage_files[:6]) or "(not directly imported in scanned source)"
+        refs = "\n".join(f"  - {r}" for r in f.references[:6]) or "  (none)"
+        details = (f.details or "").strip()
+        if len(details) > 1500:
+            details = details[:1500] + " …"
+        dep_kind = ("direct dependency" if f.direct else "transitive dependency (pulled in by another package)") \
+            + (", DEV/TEST-ONLY (not shipped in production builds)" if f.dev else ", runtime")
         block = (
-            f"### CVE {f.id}\n"
+            f"### {f.id}" + (f" (aliases: {', '.join(f.aliases[:4])})" if f.aliases else "") + "\n"
             f"- Package: {f.package_name}@{f.installed_version} "
-            f"({f.package_ecosystem}, category={f.category})\n"
+            f"({f.package_ecosystem}, {dep_kind}, area={f.category})\n"
             f"- Severity: {f.severity}"
-            + (f" (CVSS {f.cvss_score})" if f.cvss_score is not None else "") + "\n"
+            + (f" (CVSS {f.cvss_score})" if f.cvss_score is not None else "")
+            + (f" vector {f.cvss_vector} = {describe_vector(f.cvss_vector)}" if f.cvss_vector else "") + "\n"
             + (f"- Fixed in: {f.fixed_version}\n" if f.fixed_version else "- Fixed in: (no fix published yet)\n")
+            + (f"- Upgrade command for this repo: {f.upgrade_command}\n" if f.upgrade_command else "")
             + (f"- CWE: {', '.join(f.cwe_ids)}\n" if f.cwe_ids else "")
             + f"- Summary: {f.summary or '(none)'}\n"
-            f"- Files where this dependency is used: {usage}\n"
+            + (f"- Advisory details: {details}\n" if details else "")
+            + (f"- Vulnerable functions/types named by the advisory: {', '.join(f.vulnerable_symbols)}\n" if f.vulnerable_symbols else "")
+            + f"- Static reachability: {f.reachability} -- {REACHABILITY_TEXT.get(f.reachability, '')}\n"
+            f"- Code evidence (file:line):\n{_evidence_block(f)}\n"
+            f"- Declared in: {', '.join(f.source_files[:4]) or '(unknown)'}\n"
             f"- References:\n{refs}\n"
         )
         blocks.append(block)
@@ -75,21 +101,23 @@ def build_analysis_prompt(
 {findings_block}
 
 ## Task
-For EACH CVE above, produce an analysis tailored to THIS application. Consider:
-- Impact: how does this CVE concretely affect this app given the listed files where the dependency is used? Is the vulnerable function/feature likely reachable?
-- Exploitability: an exhaustive, concrete description of how an attacker would actually abuse this CVE in THIS app's context (not the generic advisory summary). Does it require network access, user interaction, authentication, or a specific configuration? What does the attacker gain?
-- Exploit vector: ONE short line naming the attack path and prerequisites (e.g. "Remote, unauthenticated" / "Requires an authenticated low-privilege session" / "Local access + ability to write a crafted file" / "Requires user interaction (phishing/social engineering)").
-- Exploit plan: a concrete, NUMBERED, step-by-step sequence of what an attacker would actually do to exploit this CVE in THIS application end to end (recon -> trigger -> impact). Reference the actual usage files/context above where possible instead of generic advisory boilerplate.
-- Remediation: concrete steps to fix. If a fixed version exists, name the exact upgrade target and the command. Add config/workaround if relevant.
-- Priority: an integer 1-5 (5 = fix immediately) based on severity AND real-world exploitability in this app.
+For EACH vulnerability above, produce an analysis tailored to THIS application, grounded in the code evidence and source snippets:
+- reachability: your verdict on whether the vulnerable code path is reachable in THIS app -- start with exactly one of "Reachable", "Likely reachable", "Unlikely", "Not reachable", "Unknown" followed by the reasoning, citing file:line evidence (e.g. "Likely reachable: src/api/upload.py:42 passes the request body to yaml.load()"). Dev/test-only and not-imported transitive dependencies are rarely reachable in production -- say so, but mention build/CI exposure if relevant.
+- impact: what an attacker concretely gets in THIS app (data, code execution, DoS, auth bypass...) given where and how the package is used.
+- exploitability: concrete description of how an attacker would abuse it here: entry point (HTTP route, file upload, CLI arg, message queue...), required access, user interaction, configuration needed.
+- exploit_vector: ONE short line naming the attack path and prerequisites (e.g. "Remote, unauthenticated, via POST /api/upload").
+- exploit_plan: a NUMBERED, step-by-step sequence (recon -> trigger -> impact) referencing the actual files/routes from the evidence, for validating the issue in an authorised test.
+- remediation: an ordered fix: (1) the exact upgrade (use the given upgrade command; mention breaking changes to watch for if the major version changes), (2) a code-level fix or safer API usage at the cited file:line if the code uses the vulnerable function (e.g. "replace yaml.load(x) with yaml.safe_load(x) in src/a.py:42"), (3) an interim mitigation/workaround if no fix exists or upgrade is not immediately possible (input validation, config flag, WAF rule, removing the dependency).
+- verification: how to confirm the fix worked: the command to check the resolved version (npm ls / pip show / go list -m / mvn dependency:tree), and a regression test or request to replay.
+- priority: integer 1-5 (5 = fix immediately) from severity AND real reachability/exploitability in this app (lower it for unreachable or dev-only code, raise it for reachable network-facing code).
 
 ## Output format
-Respond with ONLY a JSON array (no markdown fences, no prose). One object per CVE, in the same order, each with exactly these string fields and an integer priority:
+Respond with ONLY a JSON array (no markdown fences, no prose). One object per vulnerability, in the same order, each with exactly these string fields and an integer priority:
 [
-  {{"id": "{findings[0].id if findings else ''}", "impact": "...", "exploitability": "...", "exploit_vector": "...", "exploit_plan": "1. ...\\n2. ...\\n3. ...", "remediation": "...", "priority": 4}}
+  {{"id": "{findings[0].id if findings else ''}", "reachability": "...", "impact": "...", "exploitability": "...", "exploit_vector": "...", "exploit_plan": "1. ...\\n2. ...\\n3. ...", "remediation": "1. ...\\n2. ...", "verification": "...", "priority": 4}}
 ]
 
-Write the impact / exploitability / exploit_vector / exploit_plan / remediation text in {lang}. Keep impact/exploitability/remediation concise (2-5 sentences); exploit_vector is a single short line; exploit_plan is a numbered list of concrete steps.
+Write all text fields in {lang} (keep commands, file paths, code and identifiers as they are). Keep reachability/impact/exploitability 2-5 sentences; exploit_vector a single short line; exploit_plan and remediation numbered lists.
 """
 
 

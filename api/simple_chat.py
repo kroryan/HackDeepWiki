@@ -337,6 +337,15 @@ async def chat_completions_stream(request: ChatCompletionRequest):
                 logger.error(f"Error retrieving documents: {str(e)}")
                 context_text = ""
 
+            # Wiki page requests: give the model the page's actual source files
+            # (with line numbers), not just a handful of RAG fragments.
+            from api.page_context import augment_page_context
+            context_text = augment_page_context(
+                filter_file_paths=request.filter_file_paths, request_rag=request_rag,
+                retrieved_documents=retrieved_documents, query=query, context_text=context_text,
+                provider=request.provider, model=request.model,
+            )
+
         # Get repository information
         repo_url = request.repo_url
         repo_name = repo_url.split("/")[-1] if "/" in repo_url else repo_url

@@ -33,6 +33,8 @@ class RemediationStep:
     finding_titles: List[str] = field(default_factory=list)
     category: str = ""  # dominant category among grouped findings
     affected_count: int = 0
+    command: str = ""  # exact command/edit to apply (dependency upgrades)
+    locations: List[str] = field(default_factory=list)  # file:line where the issue/usage is
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -42,6 +44,8 @@ class RemediationStep:
             "finding_titles": self.finding_titles,
             "category": self.category,
             "affected_count": self.affected_count,
+            "command": self.command,
+            "locations": self.locations,
         }
 
 
@@ -90,6 +94,72 @@ def _finding_title(finding: Dict[str, Any]) -> str:
             "Untitled finding")
 
 
+def _version_key(v: str):
+    parts = []
+    for tok in re.split(r"[.\-+]", str(v).lstrip("v")):
+        m = re.match(r"\d+", tok)
+        parts.append(int(m.group()) if m else -1)
+    return tuple(parts)
+
+
+def _package_upgrade_steps(findings: List[Dict[str, Any]]) -> tuple:
+    """One step per vulnerable package (and installed version): upgrade to the
+    LOWEST version that fixes EVERY advisory on it -- per-CVE advice ("upgrade
+    to 1.2.4" for one CVE and "to 1.3.0" for another) made people upgrade twice
+    or stop at a version that still had the other bug. Returns (steps, handled ids)."""
+    from api.vuln_scanner.evidence import upgrade_command
+    from api.vuln_scanner.models import CVEFinding
+
+    groups: Dict[tuple, List[Dict[str, Any]]] = defaultdict(list)
+    for f in findings:
+        if f.get("ai_dismissed") or not f.get("package_name") or not f.get("package_ecosystem"):
+            continue
+        groups[(f["package_ecosystem"], f["package_name"], f.get("installed_version", ""))].append(f)
+    steps: List[RemediationStep] = []
+    handled: set = set()
+    for (eco, name, installed), items in groups.items():
+        fixed = [i.get("fixed_version") for i in items if i.get("fixed_version")]
+        unfixed = [i.get("id", "") for i in items if not i.get("fixed_version")]
+        worst = min((_finding_severity(i) for i in items), key=lambda s: SEVERITY_RANK.get(s, 5))
+        ids = [i.get("id", "") for i in items]
+        locs: List[str] = []
+        for i in items:
+            for h in (i.get("usage_evidence") or [])[:4]:
+                loc = f"{h.get('file')}:{h.get('line')}"
+                if loc not in locs:
+                    locs.append(loc)
+        cmd = ""
+        if fixed:
+            target = max(fixed, key=_version_key)
+            known = {k: v for k, v in items[0].items() if k in CVEFinding.__dataclass_fields__}
+            try:
+                cmd = upgrade_command(CVEFinding(**known), target)
+            except Exception:  # noqa: BLE001
+                cmd = ""
+            action = (f"Upgrade {name} ({eco}) from {installed} to {target} or later -- fixes "
+                      f"{len(ids) - len(unfixed)} of {len(ids)} known vulnerabilit{'y' if len(ids) == 1 else 'ies'} "
+                      f"({', '.join(ids[:6])}{'…' if len(ids) > 6 else ''}).")
+            if unfixed:
+                action += (f" No fix exists yet for {', '.join(unfixed)}: apply the advisory's workaround "
+                           f"or replace/sandbox {name}.")
+        else:
+            action = (f"{name}@{installed} ({eco}) has {len(ids)} vulnerabilit{'y' if len(ids) == 1 else 'ies'} with no "
+                      f"published fix ({', '.join(ids[:6])}): apply the advisories' workarounds, restrict the input "
+                      f"reaching it, or replace the dependency.")
+        reach = {i.get("reachability") for i in items}
+        if "vulnerable_symbol_used" in reach:
+            action += " The code calls a function the advisory names as vulnerable -- fix this first."
+        elif all(i.get("dev") for i in items):
+            action += " Dev/test-only dependency (not in production builds)."
+        step = RemediationStep(action=action, severity=worst, finding_ids=ids,
+                               finding_titles=[f"{i.get('id')} {i.get('summary', '')}".strip()[:160] for i in items],
+                               category=items[0].get("category", ""), affected_count=len(items),
+                               command=cmd, locations=locs[:8])
+        steps.append(step)
+        handled.update(id(i) for i in items)
+    return steps, handled
+
+
 def build_remediation_plan(findings: List[Dict[str, Any]], max_steps: int = 40) -> RemediationPlan:
     """Group findings by (normalized) remediation action, rank by worst
     severity + how many findings each action resolves, and return a
@@ -97,9 +167,12 @@ def build_remediation_plan(findings: List[Dict[str, Any]], max_steps: int = 40) 
     nothing actionable to show); dismissed AI findings (ai_dismissed=True)
     are excluded since the report already flags them as likely noise."""
     groups: Dict[str, RemediationStep] = {}
+    package_steps, handled = _package_upgrade_steps(findings)
+    for step in package_steps:
+        groups[f"pkg::{id(step)}"] = step
 
     for finding in findings:
-        if finding.get("ai_dismissed"):
+        if finding.get("ai_dismissed") or id(finding) in handled:
             continue
         action = _extract_action(finding)
         if not action:
@@ -121,9 +194,14 @@ def build_remediation_plan(findings: List[Dict[str, Any]], max_steps: int = 40) 
             step.finding_ids.append(finding_id)
         if title not in step.finding_titles:
             step.finding_titles.append(title)
+        evidence = finding.get("evidence")
+        loc = evidence.split("  ")[0].strip() if isinstance(evidence, str) else ""
+        if loc and loc not in step.locations and len(step.locations) < 12:
+            step.locations.append(loc)
         step.affected_count += 1
 
     steps = list(groups.values())
+    # worst first; among equals, steps that resolve the most findings first
     steps.sort(key=lambda s: (SEVERITY_RANK.get(s.severity, 5), -s.affected_count))
     steps = steps[:max_steps]
 

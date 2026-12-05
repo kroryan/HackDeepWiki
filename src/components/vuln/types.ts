@@ -22,13 +22,32 @@ export interface CVEFinding {
   dev: boolean;
   source_files: string[];
   usage_files: string[];
+  cvss_vector?: string;
+  direct?: boolean; // false: only pinned by a lockfile (transitive)
+  vulnerable_symbols?: string[];
+  usage_evidence?: UsageEvidence[];
+  reachability?: Reachability;
+  upgrade_command?: string;
   // LLM-generated
+  ai_reachability?: string;
+  ai_verification?: string;
   ai_impact_analysis: string;
   ai_exploitability: string; // exhaustive attacker-perspective description
   ai_exploit_vector: string; // short attack path/prerequisites
   ai_exploit_plan: string; // concrete numbered steps an attacker would follow
   ai_remediation: string;
   ai_priority: number; // 1-5
+}
+
+export type Reachability =
+  | 'vulnerable_symbol_used' | 'imported' | 'imported_symbol_not_seen' | 'not_imported' | 'unknown';
+
+export interface UsageEvidence {
+  file: string;
+  line: number;
+  code: string;
+  kind: 'import' | 'use' | 'symbol';
+  symbol?: string;
 }
 
 export interface ScannedDependency {
@@ -79,6 +98,8 @@ export interface RemediationStep {
   finding_titles: string[];
   category: string;
   affected_count: number;
+  command?: string; // exact command/manifest edit (dependency upgrades)
+  locations?: string[]; // file:line where the issue / vulnerable usage is
 }
 
 export interface RemediationPlan {

@@ -37,15 +37,41 @@ _DEFAULT_PRIORITY = {
 def _apply_defaults(findings: List[CVEFinding]) -> None:
     """Write deterministic ai_* defaults so the report is coherent even with
     no LLM."""
+    from api.vuln_scanner.cvss import describe_vector
+    from api.vuln_scanner.evidence import REACHABILITY_TEXT, upgrade_command
+
     for f in findings:
+        if not f.upgrade_command:
+            f.upgrade_command = upgrade_command(f)
+        if not f.ai_reachability:
+            ev = [h for h in (f.usage_evidence or []) if h.get("kind") in ("symbol", "use")][:3]
+            where = "; ".join(f"{h['file']}:{h['line']}" for h in ev)
+            f.ai_reachability = (
+                f"Static analysis: {REACHABILITY_TEXT.get(f.reachability, 'not assessed')}"
+                + (f" ({where})" if where else "") + "."
+                + (" Dev/test-only dependency: not shipped in production builds." if f.dev else "")
+            )
+        if not f.ai_verification and f.fixed_version:
+            check = {
+                "npm": f"npm ls {f.package_name}", "PyPI": f"pip show {f.package_name}",
+                "Go": f"go list -m {f.package_name}", "crates.io": f"cargo tree -i {f.package_name}",
+                "Maven": f"mvn dependency:tree -Dincludes={f.package_name}", "RubyGems": f"bundle info {f.package_name}",
+                "Packagist": f"composer show {f.package_name}", "NuGet": "dotnet list package --vulnerable --include-transitive",
+            }.get(f.package_ecosystem, "")
+            f.ai_verification = (
+                (f"Run `{check}` and confirm every resolved copy is >= {f.fixed_version}" if check
+                 else f"Confirm the resolved version is >= {f.fixed_version}")
+                + ", then re-run this scan and the test suite."
+            )
         if f.ai_remediation:
             continue  # don't clobber a pre-existing value
         if f.fixed_version:
             f.ai_remediation = (
-                f"Upgrade {f.package_name} from {f.installed_version} to "
-                f"{f.fixed_version}. After upgrading, re-test the affected "
-                f"flows and check for transitive dependents that pin the old "
-                f"version in lockfiles."
+                f"1. Upgrade {f.package_name} from {f.installed_version} to "
+                f"{f.fixed_version} or later: {f.upgrade_command or 'update the manifest and lockfile'}.\n"
+                f"2. Re-test the flows that use it"
+                + (" (" + ", ".join(dict.fromkeys(h["file"] for h in f.usage_evidence[:5])) + ")" if f.usage_evidence else "")
+                + " and check the lockfile for other copies that still pin the old version."
             )
         else:
             f.ai_remediation = (
@@ -68,6 +94,8 @@ def _apply_defaults(findings: List[CVEFinding]) -> None:
                 "Not individually assessed for this codebase. Refer to the "
                 "CVSS vector and references to gauge exploitability."
             )
+        if not f.ai_exploit_vector and f.cvss_vector and describe_vector(f.cvss_vector):
+            f.ai_exploit_vector = describe_vector(f.cvss_vector).capitalize() + " (from the CVSS vector)"
         if not f.ai_exploit_vector:
             f.ai_exploit_vector = (
                 "Not individually assessed for this codebase — refer to the "
@@ -84,7 +112,12 @@ def _apply_defaults(findings: List[CVEFinding]) -> None:
                 f"impact before treating this as exploitable in practice."
             )
         if not f.ai_priority:
-            f.ai_priority = _DEFAULT_PRIORITY.get(f.severity, 1)
+            prio = _DEFAULT_PRIORITY.get(f.severity, 1)
+            if f.reachability == "vulnerable_symbol_used":
+                prio = min(5, prio + 1)
+            elif f.dev or f.reachability in ("not_imported", "imported_symbol_not_seen"):
+                prio = max(1, prio - 1)
+            f.ai_priority = prio
 
 
 def _extract_json_array(text: str):
@@ -140,7 +173,13 @@ def _merge_llm_result(findings: List[CVEFinding], parsed) -> int:
         vector = obj.get("exploit_vector")
         plan = obj.get("exploit_plan")
         rem = obj.get("remediation")
+        reach = obj.get("reachability")
+        verify = obj.get("verification")
         prio = obj.get("priority")
+        if isinstance(reach, str) and reach.strip():
+            f.ai_reachability = reach.strip()
+        if isinstance(verify, str) and verify.strip():
+            f.ai_verification = verify.strip()
         if isinstance(impact, str) and impact.strip():
             f.ai_impact_analysis = impact.strip()
             updated += 1
@@ -160,20 +199,42 @@ def _merge_llm_result(findings: List[CVEFinding], parsed) -> int:
 
 
 def _read_usage_snippets(repo_dir: str, finding: CVEFinding,
-                         max_files: int = 3, max_bytes: int = 4000) -> str:
-    """Read short excerpts of the files that use the vulnerable dependency,
-    to give the model concrete context."""
+                         max_files: int = 3, max_bytes: int = 4000,
+                         context: int = 6) -> str:
+    """Source excerpts showing HOW the vulnerable dependency is used: a window
+    of lines around each piece of evidence (vulnerable-symbol calls first,
+    then uses, then imports), with line numbers -- instead of the first few
+    KB of each file, which usually showed only the import block."""
+    by_file: dict = {}
+    for h in finding.usage_evidence or []:
+        by_file.setdefault(h["file"], []).append(h["line"])
+    if not by_file:
+        by_file = {rel: [1] for rel in (finding.usage_files or [])}
     snippets: List[str] = []
-    for rel in (finding.usage_files or [])[:max_files]:
+    for rel, lines in list(by_file.items())[:max_files]:
         full = os.path.join(repo_dir, rel)
         try:
-            if not os.path.isfile(full) or os.path.getsize(full) > 256 * 1024:
+            if not os.path.isfile(full) or os.path.getsize(full) > 512 * 1024:
                 continue
             with open(full, "r", encoding="utf-8", errors="replace") as fh:
-                chunk = fh.read(max_bytes)
-            snippets.append(f"--- {rel} (first {max_bytes} chars) ---\n{chunk}")
-        except Exception:
+                text = fh.read().splitlines()
+        except OSError:
             continue
+        keep = set()
+        for ln in lines:
+            keep.update(range(max(1, ln - context), min(len(text), ln + context) + 1))
+        out, prev, size = [], 0, 0
+        for ln in sorted(keep):
+            if prev and ln != prev + 1:
+                out.append("   ...")
+            row = f"{ln:5d}| {text[ln - 1]}"
+            size += len(row)
+            if size > max_bytes:
+                out.append("   ... (truncated)")
+                break
+            out.append(row)
+            prev = ln
+        snippets.append(f"--- {rel} ---\n" + "\n".join(out))
     if not snippets:
         return "(no source snippets available)"
     return "\n\n".join(snippets)

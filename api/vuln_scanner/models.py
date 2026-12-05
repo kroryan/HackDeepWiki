@@ -60,6 +60,7 @@ class Dependency:
     ecosystem: str  # OSV ecosystem: npm, PyPI, Go, crates.io, Maven, RubyGems, Packagist, NuGet
     category: str = "dependency"  # client | server | dependency
     dev: bool = False
+    direct: bool = True  # declared in a manifest; False when only a lockfile pins it (transitive)
     source_files: List[str] = field(default_factory=list)  # manifests where it was declared
     usage_files: List[str] = field(default_factory=list)  # code files that import/use it
 
@@ -92,12 +93,26 @@ class CVEFinding:
     dev: bool = False
     source_files: List[str] = field(default_factory=list)
     usage_files: List[str] = field(default_factory=list)
+    cvss_vector: str = ""  # CVSS:3.1/AV:N/... as published (score computed from it when missing)
+    direct: bool = True  # declared in a manifest (False: only pinned by a lockfile = transitive)
+    # Functions/classes/modules the advisory names as the vulnerable code (OSV
+    # ecosystem_specific.imports for Go, code identifiers quoted in the advisory text).
+    vulnerable_symbols: List[str] = field(default_factory=list)
+    # Concrete places in the repo where the package is imported/used:
+    # [{"file": "src/x.py", "line": 12, "code": "yaml.load(data)", "kind": "import|use|symbol"}]
+    usage_evidence: List[Dict[str, Any]] = field(default_factory=list)
+    # Static reachability verdict: vulnerable_symbol_used | imported | imported_symbol_not_seen |
+    # not_imported | unknown (see dep_parser.assess_reachability)
+    reachability: str = "unknown"
+    upgrade_command: str = ""  # exact command/edit that applies the fix for this ecosystem
     # LLM-generated fields
     ai_impact_analysis: str = ""
     ai_exploitability: str = ""  # exhaustive attacker-perspective description
     ai_exploit_vector: str = ""  # short attack path/prerequisites, e.g. "remote, unauthenticated"
     ai_exploit_plan: str = ""  # concrete numbered steps an attacker would follow, tailored to this app
     ai_remediation: str = ""
+    ai_reachability: str = ""  # the model's reachability verdict + reasoning grounded in the evidence
+    ai_verification: str = ""  # how to confirm the fix (test / command / request to replay)
     ai_priority: int = 0  # 1-5
 
     def to_dict(self) -> Dict[str, Any]:

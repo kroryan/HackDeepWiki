@@ -27,6 +27,8 @@ It ships as a **single portable binary** — an AppImage on Linux, a `.exe` on W
 - **Fully portable** — download one file, run it, done. No containers, no services to stand up, no `.env` to hand-edit before your first run.
 - **Local-first by default** — the packaged app auto-discovers a running Ollama instance and uses it for both generation and embeddings, so it works fully offline with zero API keys.
 - **Bring your own provider** when you want cloud-grade models: OpenAI, Google Gemini, Anthropic Claude (API key or a Pro/Max subscription token from `claude login`), OpenRouter, AWS Bedrock, Azure OpenAI, Alibaba Dashscope, or any OpenAI-compatible API (Novita, Together, Groq, vLLM, LM Studio, etc.) via the custom-endpoint option.
+- **Deep dependency-vulnerability analysis** — OSV.dev advisories for every pinned version (including nested lockfile copies; npm/yarn/pnpm, pip/poetry/uv/pdm, Go, Cargo, Maven/Gradle, Bundler, Composer, NuGet), CVSS scores computed from the vectors, and **code evidence**: the exact `file:line` where each vulnerable package is imported and used, and whether the functions the advisory names as vulnerable are actually called (reachability). Fixes come as one upgrade per package to the lowest version that closes *all* its advisories, with the exact command for the repo's package manager and how to verify it. Optional gitleaks (working tree **and git history**, redacted) + semgrep (auto + security-audit + OWASP Top 10 + secrets rule packs) code scan.
+- **Source-grounded pages** — each wiki page is generated from the full, line-numbered source of its relevant files (fitted to the model's context window), not just a few search fragments, so explanations and `file:line` citations match the code.
 - **Multi-language wiki output** with a language switcher in the UI.
 
 ## Quick start — portable app (recommended)
@@ -46,6 +48,23 @@ the exact tag chosen by the maintainer. Both platforms are built and attached
 automatically by [`.github/workflows/package.yml`](.github/workflows/package.yml);
 the reusable release workflow only publishes artifacts that already passed
 their platform smoke tests.
+
+## Running as a LAN server (headless)
+
+By default the app only listens on `127.0.0.1`. To serve it to other machines
+(a home server, a VM), start it in server mode:
+
+```bash
+./HackDeepWiki-x86_64.AppImage --host 0.0.0.0 --port 3000 --api-port 3101 --no-browser
+# or via environment: HACKDEEPWIKI_HOST=0.0.0.0 HACKDEEPWIKI_NO_BROWSER=1
+```
+
+Both the web UI (`--port`) and the backend API/WebSockets (`--api-port`) then
+listen on all interfaces, and browsers on other machines are pointed at this
+host for their WebSockets (chat, wiki generation, scans). Open both ports in
+the firewall, and set `WIKI_AUTH_MODE=true` + `WIKI_AUTH_CODE=...` if the network
+is not fully trusted. `--startup-timeout` (default 180 s) covers slow disks.
+Data lives in the `DATABASE` folder next to the AppImage (or `FREEDEEPWIKI_DATA_DIR`).
 
 ## Configuring a provider
 

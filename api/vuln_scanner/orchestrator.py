@@ -112,6 +112,26 @@ async def run_vuln_scan(
             f.usage_files = usage.get(f"{f.package_ecosystem}:{f.package_name}", []) \
                 or f.usage_files
 
+        # Dig into the code: exact file:line imports/uses of each vulnerable
+        # package, whether the functions the advisory names are called, and
+        # the precise upgrade command for the repo's package manager.
+        await _p("Collecting code evidence and reachability for each vulnerability…", 64)
+
+        def _evidence() -> None:
+            from api.vuln_scanner.evidence import (
+                assess_reachability,
+                collect_evidence,
+                upgrade_command,
+            )
+            for f in findings:
+                try:
+                    f.usage_evidence = collect_evidence(repo_dir, f)
+                except Exception as exc:  # noqa: BLE001 - evidence is best-effort
+                    logger.debug("evidence for %s failed: %s", f.id, exc)
+                f.reachability = assess_reachability(f)
+                f.upgrade_command = upgrade_command(f)
+        await asyncio.to_thread(_evidence)
+
     # --- Stage 4: filter by enabled categories ---------------------------
     findings = [f for f in findings if f.category in enabled]
 

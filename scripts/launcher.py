@@ -58,7 +58,11 @@ def find_free_port(start_port):
             except OSError:
                 port += 1
 
-def start_node_server(node_bin, frontend_port, backend_port):
+def _is_loopback(host):
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def start_node_server(node_bin, frontend_port, backend_port, host="127.0.0.1"):
     print(f"Starting Next.js frontend on port {frontend_port}...")
     
     server_js = os.path.join(BASE_DIR, "server.js")
@@ -76,8 +80,13 @@ def start_node_server(node_bin, frontend_port, backend_port):
     
     env = os.environ.copy()
     env["PORT"] = str(frontend_port)
-    env["HOSTNAME"] = "127.0.0.1"
+    env["HOSTNAME"] = host
     env["NODE_ENV"] = "production"
+    if not _is_loopback(host):
+        # LAN/server mode: browsers on other machines must open their
+        # WebSockets against THIS machine, not their own 127.0.0.1 -- the
+        # /api/runtime/backend route builds the URL from the request's Host.
+        env["HACKDEEPWIKI_BROWSER_BACKEND_PORT"] = str(backend_port)
     env["SERVER_BASE_URL"] = f"http://127.0.0.1:{backend_port}"
     env["PYTHON_BACKEND_HOST"] = f"http://127.0.0.1:{backend_port}"
     
@@ -207,7 +216,7 @@ def setup_persistent_config_and_logs(args):
     print(f"Persistent config directory: {config_dir}")
     print(f"Persistent log file: {os.environ['LOG_FILE_PATH']}")
 
-def run_fastapi_server(backend_port):
+def run_fastapi_server(backend_port, host="127.0.0.1"):
     print(f"Starting FastAPI backend on port {backend_port}...")
     os.environ["PORT"] = str(backend_port)
     # Unambiguous backend-port export (PORT is reused for the frontend in the
@@ -219,7 +228,9 @@ def run_fastapi_server(backend_port):
     # Import the app inside the thread to make sure config environment variables are set
     from api.api import app
 
-    uvicorn.run(app, host="127.0.0.1", port=backend_port)
+    # ws_ping_interval/timeout: long LLM generations stream for minutes; keep
+    # idle WebSocket connections alive through NATs/proxies.
+    uvicorn.run(app, host=host, port=backend_port, ws_ping_interval=20, ws_ping_timeout=60)
 
 def is_port_open(port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -246,6 +257,16 @@ def main():
                         help="Backend API port (default: auto-detect from 8001)")
     parser.add_argument("--port", type=int, default=None,
                         help="Frontend port (default: auto-detect from 3000)")
+    parser.add_argument("--host", default=os.environ.get("HACKDEEPWIKI_HOST", "127.0.0.1"),
+                        help="Interface to listen on. 127.0.0.1 (default) = this machine only; "
+                             "0.0.0.0 = server mode, reachable from the LAN (frontend AND backend "
+                             "WebSockets). Protect it with WIKI_AUTH_MODE/WIKI_AUTH_CODE when exposed.")
+    parser.add_argument("--no-browser", dest="no_browser", action="store_true",
+                        default=os.environ.get("HACKDEEPWIKI_NO_BROWSER", "") not in ("", "0", "false"),
+                        help="Do not open a browser window (services / headless servers)")
+    parser.add_argument("--startup-timeout", dest="startup_timeout", type=int,
+                        default=int(os.environ.get("HACKDEEPWIKI_STARTUP_TIMEOUT", "180")),
+                        help="Seconds to wait for both servers to come up (slow disks need more than 20)")
     
     args, unknown = parser.parse_known_args()
     
@@ -281,7 +302,7 @@ def main():
     print(f"Using Node.js: {node_bin}")
     
     # Start Node.js Next.js Server
-    node_process = start_node_server(node_bin, frontend_port, backend_port)
+    node_process = start_node_server(node_bin, frontend_port, backend_port, args.host)
     if not node_process:
         print("Failed to start Next.js frontend.")
         sys.exit(1)
@@ -289,14 +310,14 @@ def main():
     # Start FastAPI Python backend thread
     backend_thread = threading.Thread(
         target=run_fastapi_server, 
-        args=(backend_port,), 
+        args=(backend_port, args.host),
         daemon=True
     )
     backend_thread.start()
     
     # Wait for both services to be active
     print("Initializing servers...")
-    retries = 40
+    retries = max(40, args.startup_timeout * 2)
     servers_started = False
     while retries > 0:
         if is_port_open(frontend_port) and is_port_open(backend_port):
@@ -312,8 +333,12 @@ def main():
         
     # Open default browser
     url = f"http://127.0.0.1:{frontend_port}"
-    print(f"Opening browser at: {url}")
-    webbrowser.open(url)
+    headless = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if args.no_browser or headless:
+        print(f"HackDeepWiki available at: {url}" + ("" if _is_loopback(args.host) else f" (listening on {args.host}:{frontend_port})"))
+    else:
+        print(f"Opening browser at: {url}")
+        webbrowser.open(url)
     
     print("\nHackDeepWiki is running successfully!")
     print("Press Ctrl+C in this terminal window to stop the application.")

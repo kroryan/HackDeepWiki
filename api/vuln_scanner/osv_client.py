@@ -17,11 +17,14 @@ fetch is one HTTP call per unique vuln, not per (dep, vuln).
 from __future__ import annotations
 
 import logging
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Set, Tuple
 
 import requests
 
+from api.vuln_scanner.cvss import base_score_v3
 from api.vuln_scanner.models import (
     CVEFinding,
     Dependency,
@@ -35,6 +38,7 @@ OSV_VULN_URL = "https://api.osv.dev/v1/vulns/{vuln_id}"
 _BATCH_SIZE = 500  # well under OSV's 1000-query cap
 _HTTP_TIMEOUT = 30
 _MAX_RETRIES = 2
+_DETAIL_WORKERS = 8  # parallel GET /v1/vulns/{id}; a repo with 200 advisories took minutes sequentially
 
 
 def _post_with_retry(url: str, json_body: dict) -> Optional[dict]:
@@ -135,9 +139,11 @@ def _extract_severity(record: dict) -> Tuple[str, Optional[float]]:
             score = float(raw)
             break
         if isinstance(raw, str):
-            # NVD-style vector string sometimes carries a numeric score in
-            # database_specific; try to parse a trailing number, else None.
-            score = _cvss_score_from_vector(raw)
+            # Usually a CVSS vector: compute its base score (v3.x); a few
+            # records carry a bare number instead.
+            score = base_score_v3(raw)
+            if score is None:
+                score = _cvss_score_from_vector(raw)
             if score is not None:
                 break
     # 2. database_specific.cvss.score (GitHub Advisory often has this)
@@ -232,6 +238,58 @@ def _extract_fixed_version(record: dict, dep: Dependency) -> Optional[str]:
     return min(candidates, key=_version_key)
 
 
+def _extract_vector(record: dict) -> str:
+    """The most informative CVSS vector of the record (v3.1 > v3.0 > v4)."""
+    vectors = [e.get("score") for e in (record.get("severity") or [])
+               if isinstance(e, dict) and isinstance(e.get("score"), str) and e["score"].startswith("CVSS:")]
+    for prefix in ("CVSS:3.1", "CVSS:3.0", "CVSS:4"):
+        for v in vectors:
+            if v.startswith(prefix):
+                return v
+    return vectors[0] if vectors else ""
+
+
+# Identifiers quoted in advisory text: `yaml.load()`, `Template.render`, `parse_qs`.
+_CODE_SPAN = re.compile(r"`([A-Za-z_$][\w$]*(?:(?:\.|::|#)[A-Za-z_$][\w$]*)*)(?:\(\))?`")
+_SYMBOL_STOPWORDS = {"true", "false", "null", "none", "undefined", "nil", "http", "https",
+                     "json", "xml", "html", "get", "post", "put", "delete", "string", "object"}
+
+
+def _extract_vulnerable_symbols(record: dict, dep: Dependency) -> List[str]:
+    """Functions/types the advisory names as vulnerable.
+
+    * Go vuln DB (and some others) list them structurally under
+      ``affected[].ecosystem_specific.imports[].symbols`` (and ``.path``).
+    * Most other advisories quote them in backticks in summary/details.
+    Only used to look for *evidence* in the repo (never shown as fact on its
+    own), so a few false hints are harmless; we cap the list.
+    """
+    out: List[str] = []
+
+    def add(sym: str) -> None:
+        sym = (sym or "").strip()
+        if (sym and len(sym) >= 3 and sym.lower() not in _SYMBOL_STOPWORDS
+                and sym.lower() != dep.name.lower() and sym not in out):
+            out.append(sym)
+
+    for aff in (record.get("affected") or []):
+        eco = (aff or {}).get("ecosystem_specific") or {}
+        if not isinstance(eco, dict):
+            continue
+        for imp in (eco.get("imports") or []):
+            if isinstance(imp, dict):
+                for sym in (imp.get("symbols") or []):
+                    if isinstance(sym, str):
+                        add(sym)
+        for sym in (eco.get("affected_functions") or []):
+            if isinstance(sym, str):
+                add(sym)
+    text = f"{record.get('summary') or ''}\n{record.get('details') or ''}"
+    for m in _CODE_SPAN.finditer(text):
+        add(m.group(1))
+    return out[:15]
+
+
 def _extract_cwe_ids(record: dict) -> List[str]:
     cwes: List[str] = []
     db = record.get("database_specific") or {}
@@ -270,6 +328,9 @@ def _record_to_finding(record: dict, dep: Dependency) -> CVEFinding:
         references=refs,
         published=record.get("published") or "",
         cwe_ids=_extract_cwe_ids(record),
+        cvss_vector=_extract_vector(record),
+        vulnerable_symbols=_extract_vulnerable_symbols(record, dep),
+        direct=dep.direct,
         category=dep.category,
         dev=dep.dev,
         source_files=list(dep.source_files),
@@ -408,10 +469,14 @@ def query_vulnerabilities(deps: List[Dependency],
 
     # 2. Fetch full records (deduped)
     records: Dict[str, dict] = {}
-    for vid in all_ids:
-        rec = _get_with_retry(OSV_VULN_URL.format(vuln_id=vid))
-        if rec and rec.get("id"):
-            records[vid] = rec
+    ids = sorted(all_ids)
+    with ThreadPoolExecutor(max_workers=_DETAIL_WORKERS) as pool:
+        for vid, rec in zip(ids, pool.map(lambda v: _get_with_retry(OSV_VULN_URL.format(vuln_id=v)), ids)):
+            if rec and rec.get("id"):
+                records[vid] = rec
+    missing = len(ids) - len(records)
+    if missing:
+        logger.warning("OSV: %d of %d advisory records could not be fetched", missing, len(ids))
 
     # OSV often returns the SAME real-world vulnerability under two ids for
     # one match (e.g. PyPA's PYSEC-* and its GHSA-* alias) -- collapse those
