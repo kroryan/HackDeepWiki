@@ -301,6 +301,7 @@ def generate_hdwreader_export(
     include_vulns: bool = False,
     web_vuln_report: Optional[Dict[str, Any]] = None,
     include_web_vulns: bool = False,
+    engraphis_memory: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """Generate a portable offline bundle (.zip, ".hdwreader" extension) for
     the HackDeepWikiReader companion app (Android/Linux/Windows). Unlike the
@@ -314,6 +315,8 @@ def generate_hdwreader_export(
         pages/<page-id>.md               -- raw page content, one file per page
         security/vuln_report.json        -- (optional) dependency scan report
         security/web_vuln_report.json    -- (optional) website scan report
+        engraphis/memory.json            -- (optional) Engraphis memory of the
+                                            release (api/memory/portable.py)
     """
     generated_at = datetime.now(timezone.utc).isoformat()
 
@@ -347,6 +350,11 @@ def generate_hdwreader_export(
         "has_vuln_report": bool(include_vulns and vuln_report),
         "has_web_vuln_report": bool(include_web_vulns and web_vuln_report),
     }
+    if engraphis_memory:
+        # Additive keys: readers that do not know them simply ignore them.
+        from api.memory.portable import summary
+        manifest["has_engraphis_memory"] = True
+        manifest["engraphis_memory"] = summary(engraphis_memory)
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
@@ -357,5 +365,7 @@ def generate_hdwreader_export(
             zf.writestr("security/vuln_report.json", json.dumps(vuln_report, indent=2, ensure_ascii=False))
         if include_web_vulns and web_vuln_report:
             zf.writestr("security/web_vuln_report.json", json.dumps(web_vuln_report, indent=2, ensure_ascii=False))
+        if engraphis_memory:
+            zf.writestr("engraphis/memory.json", json.dumps(engraphis_memory, ensure_ascii=False, default=str))
 
     return buffer.getvalue()

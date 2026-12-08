@@ -33,6 +33,8 @@ async def import_wiki_export(
     request: Request,
     filename: str = Query("", max_length=512, description="Original file name (format hint only)"),
     language: Optional[str] = Query(None, max_length=16, description="Override the wiki language"),
+    restore_security: bool = Query(True, description="Restore bundled security reports (.hdwreader)"),
+    restore_memory: bool = Query(True, description="Restore bundled Engraphis memory (.hdwreader)"),
 ):
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
@@ -77,7 +79,7 @@ async def import_wiki_export(
         raise HTTPException(status_code=500, detail="Failed to save the imported wiki")
 
     restored: list[str] = []
-    if wiki.vuln_report or wiki.web_vuln_report:
+    if restore_security and (wiki.vuln_report or wiki.web_vuln_report):
         from api.services.security_cache import save_vuln_cache, save_web_vuln_cache
 
         if wiki.vuln_report and _restore_report(
@@ -88,6 +90,27 @@ async def import_wiki_export(
             save_web_vuln_cache, wiki.web_vuln_report, wiki.owner, wiki.repo, wiki.repo_type, lang
         ):
             restored.append("website")
+
+    memory: dict = {}
+    if wiki.engraphis_memory:
+        from api.memory.portable import summary
+
+        memory = {"bundled": summary(wiki.engraphis_memory), "queued": False}
+        if restore_memory:
+            try:
+                from api.jobs.queue import enqueue
+                from api.storage import repo_key
+
+                # Queued after the save's own engraphis.release/content jobs for
+                # this repo, so the regenerated wiki pages land first.
+                enqueue("engraphis.import", repo_key(wiki.owner, wiki.repo, wiki.repo_type), {
+                    "bundle": wiki.engraphis_memory, "owner": wiki.owner,
+                    "repo": wiki.repo, "version": version,
+                })
+                memory["queued"] = True
+            except Exception as exc:  # noqa: BLE001 - the wiki itself is already saved
+                logger.warning("Could not queue the Engraphis memory import: %s", exc)
+                memory["error"] = str(exc)
 
     logger.info(
         "Imported %s wiki %s/%s (%s) as v%s with %d pages",
@@ -104,5 +127,6 @@ async def import_wiki_export(
         "title": wiki.title,
         "page_count": len(wiki.pages),
         "restored_reports": restored,
+        "memory": memory,
         "notes": wiki.notes,
     }

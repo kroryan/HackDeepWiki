@@ -80,6 +80,21 @@ class HackDeepWikiEmbedder:
 
     # -- Engraphis Embedder protocol ---------------------------------------
 
+    # Engraphis >= 1.7 only keeps persistent vector recall for embedders that
+    # declare a durable embedding space; when the space changes (another
+    # model, another width) it re-embeds every memory itself on startup.
+    supports_semantic_search = True
+    embedding_mode = "semantic"
+    embedding_identity = "hackdeepwiki_embedder"
+
+    @property
+    def embedding_version(self) -> str:
+        """Provider:model plus width: a new model or dimension is a new space."""
+        import hashlib
+
+        payload = f"v1\0{self.model}\0{self._dim}".encode("utf-8")
+        return "v1:" + hashlib.sha256(payload).hexdigest()
+
     @property
     def dim(self) -> int:
         return self._dim

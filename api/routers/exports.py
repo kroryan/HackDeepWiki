@@ -46,6 +46,15 @@ async def export_wiki(request: WikiExportRequest):
             filename = f"{repo_name}_wiki{suffix}_{timestamp}_obsidian.zip"
             media_type = "application/zip"
         elif request.format == "hdwreader":
+            memory = None
+            if request.include_memory and request.owner and request.repo:
+                import asyncio
+
+                from api.memory.portable import export_memory
+
+                memory = await asyncio.to_thread(
+                    export_memory, request.owner, request.repo, request.version
+                )
             content = generate_hdwreader_export(
                 repo_url=request.repo_url,
                 repo_type=request.repo_type or "github",
@@ -64,6 +73,7 @@ async def export_wiki(request: WikiExportRequest):
                 include_vulns=request.include_vulns,
                 web_vuln_report=request.web_vuln_report,
                 include_web_vulns=request.include_web_vulns,
+                engraphis_memory=memory,
             )
             suffix = f"_v{request.version}" if request.version else ""
             filename = f"{repo_name}_wiki{suffix}_{timestamp}.hdwreader"

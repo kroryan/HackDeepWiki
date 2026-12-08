@@ -31,6 +31,16 @@ async def _record_content(payload: dict) -> dict:
     return {"recorded": True}
 
 
+async def _import_memory(payload: dict) -> dict:
+    from api.memory.portable import import_memory
+
+    return await asyncio.to_thread(
+        import_memory, payload["bundle"], payload["owner"], payload["repo"],
+        int(payload["version"]),
+    )
+
+
 def register_memory_jobs() -> None:
     register_handler("engraphis.release", _record_release)
     register_handler("engraphis.content", _record_content)
+    register_handler("engraphis.import", _import_memory)

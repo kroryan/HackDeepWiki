@@ -287,6 +287,15 @@ def main():
     # Find free ports
     backend_port = args.api_port if args.api_port is not None else int(os.environ.get("HACKDEEPWIKI_API_PORT", find_free_port(8001)))
     frontend_port = args.port if args.port is not None else int(os.environ.get("PORT", find_free_port(3000)))
+    if not _is_loopback(args.host):
+        # LAN/server mode: the embedded Engraphis memory dashboard is shown in
+        # an iframe, so other machines must reach it on THIS host too. Fixed
+        # port (API port + 100 unless set) so it can be documented/firewalled;
+        # the frontend rewrites the dashboard URL to the hostname the browser
+        # used (see src/app/api/engraphis/status/route.ts).
+        os.environ.setdefault("HACKDEEPWIKI_ENGRAPHIS_HOST", args.host)
+        os.environ.setdefault("HACKDEEPWIKI_ENGRAPHIS_PORT", str(backend_port + 100))
+        os.environ.setdefault("HACKDEEPWIKI_FRONTEND_PORT", str(frontend_port))
     
     # Locate Node.js executable
     node_name = "node.exe" if sys.platform == "win32" else "node"

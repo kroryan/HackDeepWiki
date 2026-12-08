@@ -388,6 +388,49 @@ def memory_timeline(owner: str, repo: str, query: str,
     )
 
 
+@_tool(
+    "memory_search_code",
+    "Search this wiki release's code graph (Engraphis): functions, classes and "
+    "methods matching a name or phrase, with file:line, plus memories linked to them.",
+    {
+        "type": "object",
+        "properties": {
+            **_MEMORY_SCOPE_PROPS,
+            "query": {"type": "string", "description": "Symbol name or phrase"},
+        },
+        "required": ["owner", "repo", "query"],
+    },
+)
+def memory_search_code(owner: str, repo: str, query: str,
+                       wiki_version: Any = None) -> str:
+    from api import engraphis_integration
+    return engraphis_integration.search_code(
+        _memory_workspace(owner, repo, wiki_version), repo, query
+    )
+
+
+@_tool(
+    "memory_code_impact",
+    "Impact analysis on this wiki release's code graph: which symbols and files are "
+    "reached (callers, importers) if the given files change. Use before refactoring.",
+    {
+        "type": "object",
+        "properties": {
+            **_MEMORY_SCOPE_PROPS,
+            "files": {"type": "array", "items": {"type": "string"},
+                      "description": "Repo-relative paths of the files you plan to change"},
+        },
+        "required": ["owner", "repo", "files"],
+    },
+)
+def memory_code_impact(owner: str, repo: str, files: list,
+                       wiki_version: Any = None) -> str:
+    from api import engraphis_integration
+    return engraphis_integration.code_impact(
+        _memory_workspace(owner, repo, wiki_version), repo, [str(f) for f in files or []]
+    )
+
+
 def list_tools() -> list[dict[str, Any]]:
     """MCP tools/list response shape."""
     return [

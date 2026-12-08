@@ -53,6 +53,7 @@ import threading
 from typing import Any, Optional
 
 from api.memory.dashboard_runtime import (
+    dashboard_host,
     DashboardRuntime,
     start_dashboard,
     stop_dashboard,
@@ -154,6 +155,22 @@ _EMBED_CSP = "; ".join([
     "base-uri 'self'",
     "form-action 'self'",
 ])
+
+
+
+def _embed_csp() -> str:
+    """_EMBED_CSP, plus -- in LAN/server mode -- the HackDeepWiki frontend as
+    reached from other machines (any hostname, the frontend's port only)."""
+    from api.memory.dashboard_runtime import dashboard_host
+    if dashboard_host().lower() in {"127.0.0.1", "localhost", "::1"}:
+        return _EMBED_CSP
+    port = (os.environ.get("HACKDEEPWIKI_FRONTEND_PORT") or "").strip()
+    lan_origin = f"http://*:{port}" if port.isdigit() else "http://*:*"
+    return _EMBED_CSP.replace(
+        "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*",
+        f"frame-ancestors 'self' http://localhost:* http://127.0.0.1:* {lan_origin}",
+    )
+
 
 # Same-origin shim served at /hackdeepwiki-shim.js and injected into the
 # dashboard's index.html. dashboard.js declares setWS/loadOverview/navTo as
@@ -291,8 +308,36 @@ def _bootstrap_env() -> None:
     os.environ.setdefault("ENGRAPHIS_CLOUD_CONTROL_URL", "http://127.0.0.1:0")
     # Their http_security honors a wholesale CSP override; this is the
     # supported, no-fork way to allow the dashboard inside our iframe.
-    os.environ.setdefault("ENGRAPHIS_CSP", _EMBED_CSP)
+    os.environ.setdefault("ENGRAPHIS_CSP", _embed_csp())
+    _bootstrap_lan_token(root)
     _bootstrapped = True
+
+
+def _bootstrap_lan_token(root: str) -> None:
+    """LAN/server mode: Engraphis serves non-loopback clients only once an API
+    token exists. With one configured, a browser that reaches the dashboard's
+    own origin still opens its session automatically (Engraphis's default
+    browser auto-session), while API/MCP clients need the bearer token. The
+    token is random, kept 0600 in the data dir, and stable across restarts."""
+    if dashboard_host().lower() in {"127.0.0.1", "localhost", "::1"}:
+        return
+    if os.environ.get("ENGRAPHIS_API_TOKEN"):
+        return
+    import secrets
+    path = os.path.join(root, "state", "lan_api_token")
+    token = ""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            token = handle.read().strip()
+    except OSError:
+        pass
+    if len(token) < 32:
+        token = secrets.token_urlsafe(32)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token)
+    os.environ["ENGRAPHIS_API_TOKEN"] = token
 
 
 def is_available() -> bool:
@@ -383,7 +428,8 @@ class _EmbeddableDashboard:
                 (b"content-length", str(len(body)).encode("ascii")),
                 (b"cache-control", b"no-store, no-cache, must-revalidate, max-age=0"),
                 (b"x-content-type-options", b"nosniff"),
-                (b"content-security-policy", _EMBED_CSP.encode("ascii")),
+                (b"content-security-policy",
+                 (os.environ.get("ENGRAPHIS_CSP") or _embed_csp()).encode("ascii")),
                 (b"referrer-policy", b"strict-origin-when-cross-origin"),
             ],
         })
@@ -416,8 +462,9 @@ def _install_embedder() -> None:
     it calls is replaced -- and only after ``_bootstrap_env``, before any
     engine is created.
 
-    ``engraphis.core.engine`` binds ``get_embedder`` at module import, so the
-    engine module's own reference is patched too. When the app's embedder
+    ``engraphis.factory`` (and ``engraphis.core.engine`` in older releases)
+    binds ``get_embedder`` at module import, so those references are patched
+    too. When the app's embedder
     isn't reachable, nothing is patched and Engraphis behaves exactly as it
     does today.
     """
@@ -446,16 +493,27 @@ def _install_embedder() -> None:
         return
 
     try:
-        import engraphis.core.engine as _engine
+        import importlib
+
         from engraphis.backends import embedder_st
 
         def _hackdeepwiki_get_embedder(model_name=None, dim: int = 256,
-                                       _adapter=adapter):
+                                       *_args, _adapter=adapter, **_kwargs):
+            # Upstream passes extra keyword options (revision, require_exact,
+            # ...); none apply to an already-configured adapter.
             return _adapter
 
         embedder_st.get_embedder = _hackdeepwiki_get_embedder
         embedder_st.LAST_EMBEDDER_ERROR = ""
-        _engine.get_embedder = _hackdeepwiki_get_embedder
+        # Every module that bound the factory by name at import: the engine in
+        # Engraphis 1.0.x, engraphis.factory (create_engine) since 1.7.
+        for name in ("engraphis.factory", "engraphis.core.engine"):
+            try:
+                module = importlib.import_module(name)
+            except ImportError:
+                continue
+            if hasattr(module, "get_embedder"):
+                module.get_embedder = _hackdeepwiki_get_embedder
     except Exception as e:  # noqa: BLE001
         _embedder_info = {"semantic": False, "model": "", "dim": 0,
                           "reason": f"{type(e).__name__}: {e}"}
@@ -479,6 +537,12 @@ def _schedule_reembed() -> None:
     """
     if not _embedder_info.get("semantic"):
         return  # nothing to gain: deterministic vectors are already 384-dim
+    engine = getattr(_service, "engine", None)
+    if engine is not None and hasattr(engine, "_rebuild_versioned_embeddings"):
+        # Engraphis >= 1.7 re-embeds a changed embedding space itself (resumable,
+        # committed only when complete), keyed on the adapter's
+        # embedding_identity/embedding_version.
+        return
     thread = threading.Thread(target=_reembed_stale_vectors,
                               name="engraphis-reembed", daemon=True)
     thread.start()
@@ -579,8 +643,8 @@ def _ensure_started() -> None:
                 _dashboard_server = runtime.server
                 _dashboard_thread = runtime.thread
                 _dashboard_port = runtime.port
-                logger.info("Engraphis dashboard embedded at http://127.0.0.1:%s "
-                            "(db: %s)", runtime.port,
+                logger.info("Engraphis dashboard embedded at http://%s:%s "
+                            "(db: %s)", dashboard_host(), runtime.port,
                             os.environ.get("ENGRAPHIS_DB_PATH"))
         except Exception as e:  # noqa: BLE001 - fall back to memory-only below
             dashboard_error = f"{type(e).__name__}: {e}"
@@ -689,11 +753,18 @@ def remember_detailed(workspace: str, content: str, *, mtype: str = "semantic",
     content = (content or "").strip()
     if not content:
         return {"id": "", "op": "", "error": "empty content"}
+    # Engraphis >= 1.7 approves only local-agent writes for recall/linking; any
+    # other source label lands "pending review" (invisible to prompts, cannot be
+    # linked). HackDeepWiki is the in-process local application writing its own
+    # wiki/git/chat records, so it writes as the local agent and keeps which
+    # pipeline produced the memory in metadata["origin"].
+    meta = dict(metadata or {})
+    meta.setdefault("origin", source or "agent")
     with _LOCK:
         try:
             result = svc.remember(
                 content, workspace=workspace, mtype=mtype, title=title,
-                session_id=session_id, source=source, metadata=metadata,
+                session_id=session_id, source="agent", metadata=meta,
             ) or {}
             return {"id": str(result.get("id") or ""),
                     "op": str(result.get("op") or "add"), "error": ""}
@@ -1027,6 +1098,110 @@ def record_wiki_release(*, owner: str, repo: str, repo_type: str,
         _backfill_history(workspace, owner, repo, clone_dir, repo_commit)
     except Exception as e:  # noqa: BLE001
         logger.warning("engraphis evolution record skipped: %s", e)
+    # Engraphis's code graph for this release (symbols, calls/imports, and
+    # code<->memory bridges): what memory_search_code / memory_code_impact and
+    # the dashboard's code view read. Independent of the evolution record.
+    index_code(owner=owner, repo=repo, version=version, clone_dir=clone_dir)
+
+
+# ---------------------------------------------------------------------------
+# Code graph (Engraphis index_repo / search_code / code_impact)
+# ---------------------------------------------------------------------------
+
+def code_repo_name(repo: str) -> str:
+    from api.memory.workspaces import clean_component
+    return clean_component(repo)[:80]
+
+
+def index_code(*, owner: str, repo: str, version: Optional[int],
+               clone_dir: Optional[str]) -> dict[str, Any]:
+    """Index the release's source tree into its workspace. Never raises.
+
+    Engraphis uses tree-sitter when installed and its dependency-free regex
+    indexer otherwise, so this works offline in every build."""
+    svc = get_service()
+    if svc is None or not clone_dir or not os.path.isdir(clone_dir):
+        return {}
+    workspace = workspace_for_version(owner, repo, version)
+    try:
+        ensure_workspace(workspace, f"Memory of {owner}/{repo} wiki release v{version or 0}")
+        with _LOCK:
+            out = svc.index_repo(workspace=workspace, repo=code_repo_name(repo),
+                                 root_path=os.path.abspath(clone_dir))
+        logger.info("Engraphis code graph for %s/%s v%s: %s files, %s symbols, %s edges",
+                    owner, repo, version, out.get("files_indexed"),
+                    out.get("symbols"), out.get("edges"))
+        return {k: out.get(k) for k in ("files_indexed", "symbols", "edges")}
+    except Exception as e:  # noqa: BLE001 - the wiki and its memory stand without it
+        logger.warning("engraphis code indexing skipped for %s/%s: %s", owner, repo, e)
+        return {}
+
+
+def _symbol_line(sym: Any) -> str:
+    if not isinstance(sym, dict):
+        return str(sym)
+    name = sym.get("fqname") or sym.get("name") or sym.get("id") or "?"
+    kind = sym.get("kind") or ""
+    loc = sym.get("file") or ""
+    if loc and sym.get("span"):
+        loc += f":{sym['span']}"
+    line = f"- {name} ({kind}) {loc}".rstrip()
+    if sym.get("signature"):
+        line += f" -- `{str(sym['signature'])[:160]}`"
+    callers = [c.get("fqname") or c.get("name") for c in sym.get("called_by") or []
+               if isinstance(c, dict)]
+    if callers:
+        line += f"; called by: {', '.join(str(c) for c in callers[:6])}"
+    return line
+
+
+def search_code(workspace: str, repo: str, query: str, *, limit: int = 15) -> str:
+    """Code symbols matching ``query`` plus the memories bridged to them."""
+    svc = get_service()
+    if svc is None:
+        return "Memory is unavailable in this build (Engraphis not installed)."
+    try:
+        with _LOCK:
+            out = svc.search_code(query, workspace=workspace, repo=code_repo_name(repo),
+                                  limit=limit)
+    except Exception as e:  # noqa: BLE001
+        return f"No code graph for this release yet ({e}). It is built when the wiki is saved."
+    symbols = out.get("symbols") or []
+    lines = [_symbol_line(s) for s in symbols[:limit]]
+    bridged = [m for s in symbols for m in (s.get("linked_memories") or [])
+               if isinstance(m, dict)]
+    if bridged:
+        lines.append("Memories linked to these symbols:")
+        lines += [f"- {(m.get('content') or m.get('title') or '')[:200]}" for m in bridged[:8]]
+    return "\n".join(lines) if lines else f"No symbols match '{query}'."
+
+
+def code_impact(workspace: str, repo: str, files: list[str]) -> str:
+    """What a change to ``files`` reaches through the code graph."""
+    svc = get_service()
+    if svc is None:
+        return "Memory is unavailable in this build (Engraphis not installed)."
+    try:
+        with _LOCK:
+            out = svc.code_impact(list(files), workspace=workspace,
+                                  repo=code_repo_name(repo))
+    except Exception as e:  # noqa: BLE001
+        return f"No code graph for this release yet ({e}). It is built when the wiki is saved."
+    risk = out.get("risk") or {}
+    metrics = out.get("metrics") or {}
+    lines = [f"Risk: {risk.get('level', '?')} (score {risk.get('score', '?')}); "
+             + ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in metrics.items())]
+    symbols = out.get("symbols") or []
+    if symbols:
+        lines.append("Symbols in the changed files:")
+        lines += [_symbol_line(sym) for sym in symbols[:25]]
+    for key, title in (("dependent_files", "Files that depend on them"),
+                       ("impacted_files", "Impacted files")):
+        files = out.get(key) or []
+        if files:
+            lines.append(f"{title}: " + ", ".join(
+                str(f.get("file") if isinstance(f, dict) else f) for f in files[:30]))
+    return "\n".join(lines)
 
 
 def _backfill_history(workspace: str, owner: str, repo: str,

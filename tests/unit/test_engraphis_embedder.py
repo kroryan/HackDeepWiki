@@ -161,12 +161,12 @@ def engraphis_env(tmp_path, monkeypatch):
     monkeypatch.setattr(data_root, "_cached_root", None, raising=False)
 
     from engraphis.backends import embedder_st
-    import engraphis.core.engine as engine_mod
+    import engraphis.factory as factory_mod
 
     # _install_embedder replaces these module globals; monkeypatch restores
     # them so one test can't leak a fake embedder into the next.
     monkeypatch.setattr(embedder_st, "get_embedder", embedder_st.get_embedder)
-    monkeypatch.setattr(engine_mod, "get_embedder", engine_mod.get_embedder)
+    monkeypatch.setattr(factory_mod, "get_embedder", factory_mod.get_embedder)
 
     from api import engraphis_integration as eng
     monkeypatch.setattr(eng, "_service", None)
@@ -190,12 +190,12 @@ def test_install_reports_semantic_and_replaces_the_factory(engraphis_env, monkey
     adapter = _install_fake(eng, monkeypatch)
 
     from engraphis.backends import embedder_st
-    import engraphis.core.engine as engine_mod
+    import engraphis.factory as factory_mod
 
     # The engine binds get_embedder at import time -- patching only the
     # backend module would leave the engine on the deterministic embedder.
     assert embedder_st.get_embedder("x", 384) is adapter
-    assert engine_mod.get_embedder("x", 384) is adapter
+    assert factory_mod.get_embedder("x", 384, revision=None, require_exact=False) is adapter
     assert eng._embedder_info["semantic"] is True
     assert eng._embedder_info["dim"] == DIM
 

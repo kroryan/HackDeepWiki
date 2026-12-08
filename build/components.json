@@ -26,8 +26,8 @@
     }
   },
   "engraphis": {
-    "version": "1.0.1",
-    "commit": "74f58494fa0c57fade8b938fdac43dee939446af"
+    "version": "1.7.14",
+    "commit": "628580e2545896f19d53ce7baa413362c99e2821"
   },
   "mingit": {
     "version": "2.55.0.3",

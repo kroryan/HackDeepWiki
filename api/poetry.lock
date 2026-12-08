@@ -983,8 +983,8 @@ files = [
 
 [[package]]
 name = "engraphis"
-version = "1.0.1"
-description = "Local-first AI memory engine for agents — Ebbinghaus decay, interaction-aware recall, bi-temporal facts, hybrid retrieval, and an MCP server. You bring the LLM."
+version = "1.7.14"
+description = "Local-first AI memory engine for agents: Ebbinghaus decay, interaction-aware recall, bi-temporal facts, hybrid retrieval, and an MCP server. You bring the LLM."
 optional = false
 python-versions = ">=3.9"
 groups = ["main"]
@@ -995,22 +995,25 @@ develop = false
 numpy = ">=1.24"
 
 [package.extras]
-all = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "cryptography (>=48.0.1) ; python_version >= \"3.10\"", "fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "faster-whisper (>=1.0)", "httpx (>=0.25)", "mcp (>=1.28.1,<2) ; python_version >= \"3.10\"", "onnxruntime (<1.24) ; python_version < \"3.11\"", "psycopg[binary] (>=3.1)", "pydantic (>=2.0)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "pypdf (>=4.0)", "pytesseract (>=0.3.10)", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7)", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "tree-sitter (>=0.23)", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.13.3) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
-code = ["tree-sitter (>=0.23)", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.13.3) ; python_version >= \"3.10\""]
-dev = ["pytest (>=8.0)", "pytest-asyncio (>=0.23)", "ruff (>=0.15.22,<0.17)"]
-documents = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "pypdf (>=4.0)", "pytesseract (>=0.3.10)"]
+all = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "cryptography (>=50.0.0) ; python_version >= \"3.10\"", "fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "faster-whisper (>=1.0)", "httpx (>=0.25)", "mcp (>=1.30.0,<2) ; python_version >= \"3.10\"", "onnxruntime (<1.24) ; python_version < \"3.11\"", "opentelemetry-api (>=1.45.1,<1.46) ; python_version >= \"3.10\"", "psycopg[binary] (>=3.1)", "pydantic (>=2.0)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "pypdf (>=6.15.0)", "pytesseract (>=0.3.10) ; python_version >= \"3.10\"", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7) ; python_version >= \"3.10\"", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "tree-sitter (>=0.23) ; python_version >= \"3.10\"", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.23.1) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
+cloud-sync = ["cryptography (>=50.0.0) ; python_version >= \"3.10\""]
+code = ["tree-sitter (>=0.23) ; python_version >= \"3.10\"", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.23.1) ; python_version >= \"3.10\""]
+dev = ["pyright (==1.1.414)", "pytest (>=9.0.3) ; python_version >= \"3.10\"", "pytest-asyncio (>=0.23)", "ruff (>=0.15.22,<0.18)"]
+documents = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "pypdf (>=6.15.0)", "pytesseract (>=0.3.10) ; python_version >= \"3.10\""]
 encryption = ["sqlcipher3-binary (>=0.5.0) ; platform_python_implementation == \"CPython\" and platform_system == \"Linux\" and platform_machine == \"x86_64\""]
-mcp = ["cryptography (>=48.0.1) ; python_version >= \"3.10\"", "mcp (>=1.28.1,<2) ; python_version >= \"3.10\"", "pydantic (>=2.0)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7)", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\""]
+hosted-eval = ["openai-codex (==0.169.0) ; python_version >= \"3.10\""]
+mcp = ["cryptography (>=50.0.0) ; python_version >= \"3.10\"", "mcp (>=1.30.0,<2) ; python_version >= \"3.10\"", "pydantic (>=2.0)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7) ; python_version >= \"3.10\"", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\""]
 postgres = ["psycopg[binary] (>=3.1)"]
-server = ["fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "httpx (>=0.25)", "pydantic (>=2.0)", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7)", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
-test = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "cryptography (>=48.0.1) ; python_version >= \"3.10\"", "fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "faster-whisper (>=1.0)", "httpx (>=0.25)", "mcp (>=1.28.1,<2) ; python_version >= \"3.10\"", "onnxruntime (<1.24) ; python_version < \"3.11\"", "psycopg[binary] (>=3.1)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "pypdf (>=4.0)", "pytesseract (>=0.3.10)", "pytest (>=8.0)", "pytest-asyncio (>=0.23)", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "ruff (>=0.15.22,<0.17)", "sqlcipher3-binary (>=0.5.0) ; platform_python_implementation == \"CPython\" and platform_system == \"Linux\" and platform_machine == \"x86_64\"", "sqlite-vec (>=0.1.6)", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "tree-sitter (>=0.23)", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.13.3) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
+server = ["fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "httpx (>=0.25)", "opentelemetry-api (>=1.45.1,<1.46) ; python_version >= \"3.10\"", "pydantic (>=2.0)", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "sentence-transformers (>=2.7) ; python_version >= \"3.10\"", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
+test = ["Pillow (>=12.3.0) ; python_version >= \"3.10\"", "cryptography (>=50.0.0) ; python_version >= \"3.10\"", "fastapi (>=0.133.1,<1) ; python_version >= \"3.10\"", "faster-whisper (>=1.0)", "httpx (>=0.25)", "mcp (>=1.30.0,<2) ; python_version >= \"3.10\"", "onnxruntime (<1.24) ; python_version < \"3.11\"", "opentelemetry-api (>=1.45.1,<1.46) ; python_version >= \"3.10\"", "psycopg[binary] (>=3.1)", "pydantic-settings (>=2.14.2) ; python_version >= \"3.10\"", "pypdf (>=6.15.0)", "pyright (==1.1.414)", "pytesseract (>=0.3.10) ; python_version >= \"3.10\"", "pytest (>=9.0.3) ; python_version >= \"3.10\"", "pytest-asyncio (>=0.23)", "pytest-xdist (>=3.6)", "python-dotenv (>=1.0)", "python-multipart (>=0.0.31) ; python_version >= \"3.10\"", "ruff (>=0.15.22,<0.18)", "sqlite-vec (>=0.1.9,<0.2)", "starlette (>=1.3.1,<2) ; python_version >= \"3.10\"", "tree-sitter (>=0.23) ; python_version >= \"3.10\"", "tree-sitter-language-pack (==0.9.0) ; python_version < \"3.10\"", "tree-sitter-language-pack (==1.23.1) ; python_version >= \"3.10\"", "uvicorn[standard] (>=0.29)"]
 transcription = ["faster-whisper (>=1.0)", "onnxruntime (<1.24) ; python_version < \"3.11\""]
+vector = ["sqlite-vec (>=0.1.9,<0.2)"]
 
 [package.source]
 type = "git"
 url = "https://github.com/Coding-Dev-Tools/engraphis.git"
-reference = "74f58494fa0c57fade8b938fdac43dee939446af"
-resolved_reference = "74f58494fa0c57fade8b938fdac43dee939446af"
+reference = "628580e2545896f19d53ce7baa413362c99e2821"
+resolved_reference = "628580e2545896f19d53ce7baa413362c99e2821"
 
 [[package]]
 name = "faiss-cpu"
@@ -4517,4 +4520,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "66de5e5130902d59e73cb5a29b24fef24a22223b08bc7913f4b6db781f65c71d"
+content-hash = "68bc6308aeb9c8a49c4a2753961adb63a23e37fd7521a47b5cca8f434c8df3fc"

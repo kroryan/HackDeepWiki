@@ -473,6 +473,9 @@ export default function Home() {
   const [isWikiImportModalOpen, setIsWikiImportModalOpen] = useState(false);
   const [wikiImportFile, setWikiImportFile] = useState<File | null>(null);
   const [wikiImportLanguage, setWikiImportLanguage] = useState('');
+  // .hdwreader extras: restored only when ticked here (and present in the file).
+  const [wikiImportSecurity, setWikiImportSecurity] = useState(true);
+  const [wikiImportMemory, setWikiImportMemory] = useState(true);
   const [isWikiImporting, setIsWikiImporting] = useState(false);
   const [wikiImportError, setWikiImportError] = useState<string | null>(null);
   const [wikiImportResult, setWikiImportResult] = useState<{
@@ -486,6 +489,7 @@ export default function Home() {
     title: string;
     page_count: number;
     restored_reports: string[];
+    memory?: { bundled?: Record<string, number>; queued?: boolean; error?: string };
     notes: string[];
   } | null>(null);
 
@@ -507,6 +511,8 @@ export default function Home() {
     try {
       const params = new URLSearchParams({ filename: wikiImportFile.name });
       if (wikiImportLanguage) params.set('language', wikiImportLanguage);
+      params.set('restore_security', String(wikiImportSecurity));
+      params.set('restore_memory', String(wikiImportMemory));
       const response = await fetch(`/api/wiki/import?${params.toString()}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -1015,7 +1021,7 @@ export default function Home() {
                   as a new release of that wiki and opens like any generated one.
                 </p>
                 <ul className="text-xs text-[var(--muted)] mb-4 list-disc pl-5 space-y-0.5">
-                  <li><b>HackDeepWikiReader</b> (.hdwreader) and <b>.zim</b>: exact, including sections; .hdwreader also restores its security reports</li>
+                  <li><b>HackDeepWikiReader</b> (.hdwreader) and <b>.zim</b>: exact, including sections; .hdwreader also carries its security reports and Engraphis memory when they were included at export</li>
                   <li><b>JSON</b> and <b>Obsidian vault</b> (.zip): every page with its source files</li>
                   <li><b>Markdown</b> (.md) and <b>MediaWiki XML</b>: page text only, best-effort</li>
                 </ul>
@@ -1045,6 +1051,21 @@ export default function Home() {
                         <option key={code} value={code}>{name}</option>
                       ))}
                     </select>
+                    <div className="mt-2 space-y-1 text-xs text-[var(--foreground)]">
+                      <p className="text-[var(--muted)]">If the .hdwreader file includes them, also restore:</p>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={wikiImportSecurity} disabled={isWikiImporting}
+                          onChange={(e) => setWikiImportSecurity(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[var(--accent-primary)]" />
+                        Security reports (dependencies / website)
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={wikiImportMemory} disabled={isWikiImporting}
+                          onChange={(e) => setWikiImportMemory(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[var(--accent-primary)]" />
+                        Engraphis memory (release + evolution, with links)
+                      </label>
+                    </div>
                   </>
                 )}
 
@@ -1063,6 +1084,17 @@ export default function Home() {
                     </p>
                     {wikiImportResult.restored_reports.length > 0 && (
                       <p>Restored security report(s): {wikiImportResult.restored_reports.join(', ')}.</p>
+                    )}
+                    {wikiImportResult.memory?.bundled && (
+                      <p>
+                        Engraphis memory in the file:{' '}
+                        {Object.entries(wikiImportResult.memory.bundled).map(([k, v]) => `${v} ${k}`).join(', ')}
+                        {wikiImportResult.memory.queued
+                          ? ' -- being restored in the background (embedding takes a while on slow machines).'
+                          : wikiImportResult.memory.error
+                            ? ` -- not restored: ${wikiImportResult.memory.error}`
+                            : ' -- not restored (unticked).'}
+                      </p>
                     )}
                     {wikiImportResult.notes.map((note) => (
                       <p key={note} className="text-[var(--muted)]">{note}</p>

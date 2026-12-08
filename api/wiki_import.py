@@ -9,7 +9,8 @@ gets its own version, search index and memory ingestion like any other wiki.
 How faithful the round trip is depends on what each format keeps:
 
 * ``.hdwreader`` -- lossless: manifest carries identity, sections, page
-  metadata and raw Markdown; the dependency / website security reports it may
+  metadata and raw Markdown; its optional Engraphis memory and the dependency /
+  website security reports it may
   carry are restored too.
 * ``.zim`` -- lossless for archives exported by this version (the source
   Markdown + metadata ride along as a hidden ``hdw/wiki.json`` item); older
@@ -79,6 +80,7 @@ class ImportedWiki:
     root_sections: List[str] = field(default_factory=list)
     vuln_report: Optional[Dict[str, Any]] = None
     web_vuln_report: Optional[Dict[str, Any]] = None
+    engraphis_memory: Optional[Dict[str, Any]] = None
     notes: List[str] = field(default_factory=list)
 
 
@@ -375,6 +377,7 @@ def parse_hdwreader_export(data: bytes) -> ImportedWiki:
 
         vuln_report = _report("security/vuln_report.json")
         web_vuln_report = _report("security/web_vuln_report.json")
+        engraphis_memory = _report("engraphis/memory.json")
 
     sections: List[WikiSection] = []
     for raw in manifest.get("sections") or []:
@@ -403,6 +406,7 @@ def parse_hdwreader_export(data: bytes) -> ImportedWiki:
         root_sections=[str(s) for s in manifest.get("root_sections") or []],
         vuln_report=vuln_report,
         web_vuln_report=web_vuln_report,
+        engraphis_memory=engraphis_memory,
         notes=notes,
     )
 

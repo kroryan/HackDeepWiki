@@ -30,7 +30,7 @@ uvicorn = { extras = ["standard"], version = ">=0.21.1" }
 python-multipart = ">=0.0.18"
 pydantic = ">=2.0.0"
 google-genai = ">=2.14.0,<3.0.0"
-engraphis = { git = "https://github.com/Coding-Dev-Tools/engraphis.git", rev = "74f58494fa0c57fade8b938fdac43dee939446af" }
+engraphis = { git = "https://github.com/Coding-Dev-Tools/engraphis.git", rev = "628580e2545896f19d53ce7baa413362c99e2821" }
 tiktoken = ">=0.5.0"
 adalflow = ">=0.1.0"
 numpy = ">=1.24.0"

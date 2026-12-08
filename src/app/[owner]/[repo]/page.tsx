@@ -136,6 +136,8 @@ export default function RepoWikiPage() {
   const [engraphisView, setEngraphisView] = useState<'version' | 'evolution'>('version');
   // Obsidian export options (only relevant when a vuln report exists).
   const [exportIncludeVulns, setExportIncludeVulns] = useState<boolean>(true);
+  // hdwreader: bundle this release's Engraphis memory (restored on import).
+  const [exportIncludeMemory, setExportIncludeMemory] = useState<boolean>(true);
   const [exportIncludeVulnGraph, setExportIncludeVulnGraph] = useState<boolean>(true);
 
   // Attaching an images folder to this fanwiki after the fact (see
@@ -2331,6 +2333,7 @@ IMPORTANT:
         exportBody.repo_type = effectiveRepoInfo.type;
         exportBody.owner = effectiveRepoInfo.owner;
         exportBody.repo = effectiveRepoInfo.repo;
+        exportBody.include_memory = exportIncludeMemory;
       }
       if (format === 'zim') {
         exportBody.description = wikiStructure.description;
@@ -2391,7 +2394,7 @@ IMPORTANT:
       setIsExporting(false);
       setLoadingMessage(undefined);
     }
-  }, [wikiStructure, generatedPages, effectiveRepoInfo, language, selectedWikiVersion, vulnReport, webVulnReport, exportIncludeVulns, exportIncludeVulnGraph, selectedProviderState, selectedModelState]);
+  }, [wikiStructure, generatedPages, effectiveRepoInfo, language, selectedWikiVersion, vulnReport, webVulnReport, exportIncludeVulns, exportIncludeVulnGraph, exportIncludeMemory, selectedProviderState, selectedModelState]);
 
   // No longer needed as we use the modal directly
 
@@ -3628,6 +3631,18 @@ IMPORTANT:
                         </label>
                       </div>
                     )}
+                    <label
+                      className="mt-1 flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer"
+                      title="HackDeepWikiReader bundle only: this release's Engraphis memory (release + evolution workspaces and their links), restored by Import wiki export"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeMemory}
+                        onChange={(e) => setExportIncludeMemory(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[var(--accent-primary)]"
+                      />
+                      Include Engraphis memory (.hdwreader)
+                    </label>
                   </div>
                   {exportError && (
                     <div className="mt-2 text-xs text-[var(--highlight)]">

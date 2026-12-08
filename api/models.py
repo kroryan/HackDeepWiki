@@ -131,6 +131,9 @@ class WikiExportRequest(BaseModel):
     # for the separate website scan report. Only meaningful for website wikis.
     web_vuln_report: Optional[Dict[str, Any]] = Field(None, description="Optional website security report dict to include in the export")
     include_web_vulns: bool = Field(False, description="Include the website security report in the export")
+    # 🧠 hdwreader-only: the release's Engraphis memory (version + evolution
+    # workspaces and their links), restored by "Import wiki export".
+    include_memory: bool = Field(False, description="Include the wiki release's Engraphis memory (hdwreader only)")
     # 🗂️ hdwreader-only: full page hierarchy, dropped by the other formats.
     sections: Optional[List[WikiSection]] = Field(None, description="Wiki section tree (hdwreader and zim)")
     root_sections: Optional[List[str]] = Field(None, description="Top-level section ids (hdwreader and zim)")
