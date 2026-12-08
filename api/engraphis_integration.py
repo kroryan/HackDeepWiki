@@ -133,7 +133,7 @@ _MAX_EVOLUTION_COMMITS = 40
 # when the safety bound was hit.
 # Wiki-content ingest: one memory per documented area, bounded so a huge wiki
 # can't balloon the DB or the graph.
-_MAX_WIKI_PAGES = 60
+_MAX_WIKI_PAGES = 200
 _MAX_WIKI_PAGE_CHARS = 1800
 
 # CSP mirroring engraphis.http_security.DEFAULT_CSP, with the single change
@@ -1542,6 +1542,10 @@ def record_wiki_content(*, owner: str, repo: str, version: int,
 
         written = 0
         previous_page_id = ""
+        page_ids: dict[str, str] = {}
+        if len(pages) > _MAX_WIKI_PAGES:
+            logger.warning("Engraphis: %s/%s v%s has %s pages; only the first %s get a memory",
+                           owner, repo, version, len(pages), _MAX_WIKI_PAGES)
         for page in pages[:_MAX_WIKI_PAGES]:
             body = _page_memory(owner, repo, version, page)
             if not body:
@@ -1564,6 +1568,8 @@ def record_wiki_content(*, owner: str, repo: str, version: int,
                 link(workspace, page_id, previous_page_id, relation="follows",
                      reason="next page in the wiki structure")
             previous_page_id = page_id or previous_page_id
+            if page_id:
+                page_ids[str(page.get("id") or "")] = page_id
             written += 1
 
         _mark_ingested(workspace, "wiki_content", version=version, pages=written)
@@ -1572,6 +1578,13 @@ def record_wiki_content(*, owner: str, repo: str, version: int,
                            version=version)
         logger.info("Engraphis: ingested %s wiki pages of %s/%s v%s into %s",
                     written, owner, repo, version, workspace)
+        # Sections, related-page links and diagram summaries on top of the
+        # page memories just written (see api/memory/wiki_graph.py).
+        from api.memory.wiki_graph import enrich_wiki_memory
+
+        enrich_wiki_memory(owner=owner, repo=repo, version=version,
+                           wiki_structure=wiki_structure, pages=pages[:_MAX_WIKI_PAGES],
+                           page_ids=page_ids, overview_id=overview_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("engraphis wiki-content ingest skipped: %s", e)
 

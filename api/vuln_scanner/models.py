@@ -133,6 +133,18 @@ class GraphNode:
     cvss_score: Optional[float] = None
     cve_count: Optional[int] = None  # for package nodes
     group: Optional[str] = None  # category for package nodes
+    # Meaning carried by the node itself (all optional, additive):
+    #   package/cve -> reachability verdict (worst case across findings)
+    #   package     -> dev / direct dependency flags
+    #   cwe         -> human-readable weakness name
+    #   fix         -> the upgrade target + exact command
+    #   file        -> how the package is used there (import/use/symbol)
+    reachability: Optional[str] = None
+    dev: Optional[bool] = None
+    direct: Optional[bool] = None
+    title: Optional[str] = None
+    command: Optional[str] = None
+    kind: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -243,66 +255,133 @@ def build_graph(findings: List[CVEFinding], deps: List[Dependency]) -> GraphData
         seen_links.add(key)
         g.links.append(GraphLink(source=source, target=target, label=label))
 
-    # CVE count per package (sizes package nodes)
-    pkg_cve_count: Dict[str, int] = {}
-    for f in findings:
-        key = f"{f.package_ecosystem}:{f.package_name}"
-        pkg_cve_count[key] = pkg_cve_count.get(key, 0) + 1
+    from api.vuln_common.remediation import _version_key
+    from api.vuln_scanner.cwe_names import cwe_name
 
-    # Package nodes (from deps that have findings, plus all scanned deps lightly)
-    finding_pkg_keys = {f"{f.package_ecosystem}:{f.package_name}" for f in findings}
-    for dep in deps:
-        key = f"{dep.ecosystem}:{dep.name}"
-        if key not in finding_pkg_keys:
-            continue  # only render packages that actually have CVEs (keeps graph readable)
-        add_node(GraphNode(
-            id=f"pkg:{key}",
-            type="package",
-            label=f"{dep.name}@{dep.version}",
-            cve_count=pkg_cve_count.get(key, 0),
-            group=dep.category,
-        ))
-
+    by_package: Dict[str, List[CVEFinding]] = {}
     for f in findings:
-        pkg_key = f"{f.package_ecosystem}:{f.package_name}"
+        by_package.setdefault(f"{f.package_ecosystem}:{f.package_name}", []).append(f)
+    dep_by_key = {f"{d.ecosystem}:{d.name}": d for d in deps}
+
+    for pkg_key, items in by_package.items():
+        first = items[0]
+        dep = dep_by_key.get(pkg_key)
         pkg_node = f"pkg:{pkg_key}"
         add_node(GraphNode(
-            id=f"pkg:{pkg_key}",
+            id=pkg_node,
             type="package",
-            label=f"{f.package_name}@{f.installed_version}",
-            cve_count=pkg_cve_count.get(pkg_key, 0),
-            group=f.category,
+            label=f"{first.package_name}@{dep.version if dep else first.installed_version}",
+            cve_count=len({f.id for f in items}),
+            group=dep.category if dep else first.category,
+            reachability=worst_reachability(f.reachability for f in items),
+            dev=all(f.dev for f in items),
+            direct=any(f.direct for f in items),
         ))
-        cve_node = f"cve:{f.id}"
-        add_node(GraphNode(
-            id=cve_node,
-            type="cve",
-            label=f.id,
-            severity=f.severity,
-            cvss_score=f.cvss_score,
-        ))
-        add_link(pkg_node, cve_node, "AFFECTED_BY")
 
-        # CWE nodes
-        for cwe in f.cwe_ids:
-            cwe_node = f"cwe:{cwe}"
-            add_node(GraphNode(id=cwe_node, type="cwe", label=cwe))
-            add_link(cve_node, cwe_node, "CATEGORIZED_AS")
+        # One fix per package, like the remediation plan: the lowest version
+        # that closes EVERY advisory on it (per-CVE "fix x.y" nodes used to
+        # show several targets for one package, none of them the right one).
+        fixed = [f.fixed_version for f in items if f.fixed_version]
+        fix_node = ""
+        if fixed:
+            target = max(fixed, key=_version_key)
+            fix_node = f"fix:{pkg_key}"
+            try:
+                from api.vuln_scanner.evidence import upgrade_command
 
-        # Fix node
-        if f.fixed_version:
-            fix_node = f"fix:{f.id}"
+                command = upgrade_command(first, target)
+            except Exception:  # noqa: BLE001 - a missing command must not drop the node
+                command = ""
             add_node(GraphNode(
                 id=fix_node,
                 type="fix",
-                label=f"fix {f.fixed_version}",
+                label=f"{first.package_name} → {target}",
+                title=target,
+                command=command or None,
             ))
-            add_link(cve_node, fix_node, "FIXED_IN")
 
-        # File nodes (usage)
-        for fp in (f.usage_files or [])[:8]:  # cap per CVE for readability
-            file_node = f"file:{fp}"
-            add_node(GraphNode(id=file_node, type="file", label=fp))
-            add_link(file_node, pkg_node, "USES")
+        for f in items:
+            cve_node = f"cve:{f.id}"
+            add_node(GraphNode(
+                id=cve_node,
+                type="cve",
+                label=f.id,
+                severity=f.severity,
+                cvss_score=f.cvss_score,
+                reachability=f.reachability or "unknown",
+            ))
+            add_link(pkg_node, cve_node, "AFFECTED_BY")
+            for cwe in f.cwe_ids:
+                cwe_node = f"cwe:{cwe}"
+                add_node(GraphNode(id=cwe_node, type="cwe", label=cwe, title=cwe_name(cwe)))
+                add_link(cve_node, cwe_node, "CATEGORIZED_AS")
+            if fix_node and f.fixed_version:
+                add_link(cve_node, fix_node, "FIXED_IN")
 
+        # Files: where the package is actually imported/used, from the
+        # file:line evidence (strongest kind per file), else the plain list.
+        kinds: Dict[str, str] = {}
+        for f in items:
+            for hit in f.usage_evidence or []:
+                path = str(hit.get("file") or "")
+                if path:
+                    kinds[path] = _stronger_kind(kinds.get(path), str(hit.get("kind") or "use"))
+        if not kinds:
+            for f in items:
+                for path in f.usage_files or []:
+                    kinds.setdefault(path, "use")
+        for path, kind in list(kinds.items())[:8]:  # cap per package for readability
+            file_node = f"file:{path}"
+            add_node(GraphNode(id=file_node, type="file", label=path, kind=kind))
+            add_link(file_node, pkg_node, _FILE_LINK_LABELS.get(kind, "USES"))
+
+    # One advisory can hit several packages and is drawn once: its
+    # reachability is the worst case over every package it affects.
+    by_cve: Dict[str, List[str]] = {}
+    for f in findings:
+        by_cve.setdefault(f.id, []).append(f.reachability or "unknown")
+    for node in g.nodes:
+        if node.type == "cve":
+            node.reachability = worst_reachability(by_cve.get(node.label, []))
     return g
+
+
+# Most to least dangerous; a package/CVE node shows the worst case.
+REACHABILITY_ORDER = [
+    "vulnerable_symbol_used", "imported", "imported_symbol_not_seen", "unknown", "not_imported",
+]
+_KIND_ORDER = ["symbol", "use", "import"]
+_FILE_LINK_LABELS = {"symbol": "CALLS_VULNERABLE", "use": "USES", "import": "IMPORTS"}
+
+
+def worst_reachability(values) -> str:
+    seen = [v for v in values if v in REACHABILITY_ORDER]
+    return min(seen, key=REACHABILITY_ORDER.index) if seen else "unknown"
+
+
+def _stronger_kind(current: Optional[str], new: str) -> str:
+    new = new if new in _KIND_ORDER else "use"
+    if current is None:
+        return new
+    return min((current, new), key=_KIND_ORDER.index)
+
+
+def rebuild_graph_from_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    """Recompute a stored report's graph from its findings with the current
+    builder, so reports saved by older versions get the current node meaning
+    without rescanning. Leaves the report untouched when it has no findings or
+    they cannot be read."""
+    raw = report.get("all_findings")
+    if not isinstance(raw, list) or not raw:
+        return report
+    fields = CVEFinding.__dataclass_fields__
+    try:
+        findings = [
+            CVEFinding(**{k: v for k, v in item.items() if k in fields})
+            for item in raw if isinstance(item, dict) and item.get("package_name")
+        ]
+    except (TypeError, ValueError):
+        return report
+    if findings:
+        report["graph"] = build_graph(findings, []).to_dict()
+    return report

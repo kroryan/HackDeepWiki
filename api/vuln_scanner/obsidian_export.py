@@ -115,6 +115,58 @@ def build_subsection_note(title: str, findings: List[Dict[str, Any]]) -> str:
     return "\n".join(body)
 
 
+_REACHABILITY_TEXT = {
+    "vulnerable_symbol_used": "⚡ calls the vulnerable code",
+    "imported": "imported by the code",
+    "imported_symbol_not_seen": "imported, vulnerable function not seen",
+    "not_imported": "not imported (lower risk)",
+}
+_FILE_KIND_TEXT = {"symbol": "calls the vulnerable function", "use": "uses it", "import": "imports it"}
+
+
+def _meaning(node: Dict[str, Any]) -> str:
+    """One short line saying what a node means beyond its label."""
+    t = node.get("type")
+    if t in ("cve", "package"):
+        parts = [_REACHABILITY_TEXT.get(node.get("reachability") or "", "")]
+        if t == "package":
+            if node.get("direct") is False:
+                parts.append("transitive")
+            if node.get("dev"):
+                parts.append("dev-only")
+            if node.get("group"):
+                parts.append(str(node["group"]))
+        return " · ".join(p for p in parts if p)
+    if t == "cwe":
+        return str(node.get("title") or "")
+    if t == "file":
+        return _FILE_KIND_TEXT.get(node.get("kind") or "", "")
+    return ""
+
+
+def _mermaid_safe(text: str) -> str:
+    return text.replace('"', "'").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _neighbourhood(nodes, links, cve_nodes):
+    """The kept CVEs, everything linked to them, and the files using the
+    packages kept that way (files link to packages, not to CVEs, so a single
+    hop used to drop them all)."""
+    keep = set(n["id"] for n in cve_nodes)
+    keep_links = [link for link in links
+                  if link.get("source") in keep or link.get("target") in keep]
+    for link in keep_links:
+        keep.add(link["source"])
+        keep.add(link["target"])
+    file_links = [link for link in links
+                  if link not in keep_links and str(link.get("source", "")).startswith("file:")
+                  and link.get("target") in keep]
+    for link in file_links:
+        keep.add(link["source"])
+    keep_links += file_links
+    return [n for n in nodes if n.get("id") in keep], keep_links
+
+
 def build_mermaid(report: Dict[str, Any]) -> str:
     """Mermaid flowchart of packages -> CVEs -> CWEs (capped for readability)."""
     graph = report.get("graph") or {}
@@ -129,13 +181,7 @@ def build_mermaid(report: Dict[str, Any]) -> str:
         [n for n in nodes if n.get("type") == "cve"],
         key=lambda n: sev_rank.get(n.get("severity") or "UNKNOWN", 4),
     )[:40]
-    keep = set(n["id"] for n in cve_nodes)
-    keep_links = [link for link in links
-                  if link.get("source") in keep or link.get("target") in keep]
-    for link in keep_links:
-        keep.add(link["source"])
-        keep.add(link["target"])
-    keep_nodes = [n for n in nodes if n.get("id") in keep]
+    keep_nodes, keep_links = _neighbourhood(nodes, links, cve_nodes)
 
     def sid(i: str) -> str:
         return "n" + re.sub(r'[^A-Za-z0-9]', '_', i or "")
@@ -145,17 +191,20 @@ def build_mermaid(report: Dict[str, Any]) -> str:
         s = sid(n.get("id", ""))
         label = (n.get("label") or "").replace('"', "'")
         t = n.get("type")
+        extra = _mermaid_safe(_meaning(n))
+        extra = f"<br/>{extra}" if extra else ""
         if t == "cve":
             lines.append(f'  {s}["🔴 {label}<br/>{n.get("severity","UNKNOWN")}'
-                         + (f' {n.get("cvss_score")}' if n.get("cvss_score") is not None else "") + '"]')
+                         + (f' {n.get("cvss_score")}' if n.get("cvss_score") is not None else "")
+                         + f'{extra}"]')
         elif t == "package":
-            lines.append(f'  {s}["📦 {label}"]')
+            lines.append(f'  {s}["📦 {label}{extra}"]')
         elif t == "cwe":
-            lines.append(f'  {s}["🏷️ {label}"]')
+            lines.append(f'  {s}["🏷️ {label}{extra}"]')
         elif t == "fix":
             lines.append(f'  {s}["🛡️ {label}"]')
         else:
-            lines.append(f'  {s}["📁 {label}"]')
+            lines.append(f'  {s}["📁 {label}{extra}"]')
     for link in keep_links:
         lines.append(f'  {sid(link["source"])} -->|{link.get("label","")}| {sid(link["target"])}')
     lines += [
@@ -197,13 +246,7 @@ def build_canvas(report: Dict[str, Any]) -> Dict[str, Any]:
         [n for n in nodes if n.get("type") == "cve"],
         key=lambda n: sev_rank.get(n.get("severity") or "UNKNOWN", 4),
     )[:60]
-    keep = set(n["id"] for n in cve_nodes)
-    keep_links = [link for link in links
-                  if link.get("source") in keep or link.get("target") in keep]
-    for link in keep_links:
-        keep.add(link["source"])
-        keep.add(link["target"])
-    keep_nodes = [n for n in nodes if n.get("id") in keep]
+    keep_nodes, keep_links = _neighbourhood(nodes, links, cve_nodes)
 
     canvas_nodes: List[Dict[str, Any]] = []
     pos: Dict[str, Dict[str, int]] = {}
@@ -222,26 +265,29 @@ def build_canvas(report: Dict[str, Any]) -> Dict[str, Any]:
             # offset fixes to the right of CVEs
             x = 260
         label = n.get("label", "")
+        meaning = _meaning(n)
         if t == "cve":
             text = f"## 🔴 {label}\n**{n.get('severity','UNKNOWN')}**"
             if n.get("cvss_score") is not None:
                 text += f" · CVSS {n.get('cvss_score')}"
+            if meaning:
+                text += f"\n{meaning}"
             color = SEVERITY_CANVAS_COLOR.get(n.get("severity") or "UNKNOWN", "5")
             w, h = 300, 120
         elif t == "package":
-            text = f"## 📦 {label}"
+            text = f"## 📦 {label}" + (f"\n{meaning}" if meaning else "")
             color = "6"
             w, h = 240, 100
         elif t == "cwe":
-            text = f"## 🏷️ {label}"
+            text = f"## 🏷️ {label}" + (f"\n{meaning}" if meaning else "")
             color = "6"
             w, h = 200, 80
         elif t == "fix":
-            text = f"## 🛡️ fix\n{label}"
+            text = f"## 🛡️ fix\n{label}" + (f"\n`{n['command']}`" if n.get("command") else "")
             color = "4"
             w, h = 200, 80
         else:
-            text = f"## 📁 {label}"
+            text = f"## 📁 {label}" + (f"\n{meaning}" if meaning else "")
             color = "5"
             w, h = 220, 80
         pos[nid] = {"x": x, "y": y, "w": w, "h": h}

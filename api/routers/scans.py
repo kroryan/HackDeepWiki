@@ -27,6 +27,18 @@ from api.services.security_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _remember_scan(path: str, kind: str, version: int) -> None:
+    """Queue the saved scan for the repo's Engraphis memory (findings,
+    reachability, evidence, fixes), linked to the wiki pages it touches."""
+    try:
+        from api.jobs.queue import enqueue
+
+        enqueue("engraphis.security", f"security:{os.path.basename(path)}",
+                {"path": path, "kind": kind, "scan_version": version})
+    except Exception as exc:  # noqa: BLE001 - memory is optional
+        logger.warning("Could not queue scan memory ingestion: %s", exc)
 router = APIRouter(tags=["security-scans"])
 
 
@@ -91,8 +103,35 @@ async def ws_vuln_scan(websocket: WebSocket):
                     )
                 except Exception as exc:
                     logger.warning(
-                        "Force re-clone failed; scanning existing clone: %s", exc
+                        "Force re-clone failed; scanning existing clone: %r", exc
                     )
+        if repo_type != "local" and repo_dir and os.path.isdir(repo_dir):
+            from api.fs_remove import has_checkout
+
+            # An empty clone (failed re-clone, interrupted clone) would be
+            # "scanned" as 0 dependencies and saved as a clean report:
+            # re-clone it once, and refuse to scan if that fails too.
+            if not has_checkout(repo_dir) and repo_url:
+                await websocket.send_json(
+                    {"type": "progress", "message": "Repository clone is empty; re-cloning…", "percent": 0}
+                )
+                from api.data_pipeline import clone_repo_with_progress
+
+                try:
+                    await clone_repo_with_progress(
+                        repo_url, repo_dir, repo_type, payload.get("token") or None, None, force=True,
+                    )
+                except Exception as exc:
+                    logger.warning("Re-clone of empty checkout failed: %r", exc)
+            if not has_checkout(repo_dir):
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "message": "The repository clone is empty and re-cloning it failed; "
+                        "check the repository URL/token and the network, then rescan",
+                    }
+                )
+                return
         if not repo_dir or not os.path.isdir(repo_dir):
             await websocket.send_json(
                 {
@@ -133,7 +172,8 @@ async def ws_vuln_scan(websocket: WebSocket):
         report_dict = report.to_dict()
         saved_version: Optional[int] = None
         try:
-            _, saved_version = save_vuln_cache(report_dict)
+            saved_path, saved_version = save_vuln_cache(report_dict)
+            _remember_scan(saved_path, "dependency", saved_version)
         except Exception as exc:
             logger.warning("Failed to persist vulnerability cache: %s", exc)
         await websocket.send_json(
@@ -156,7 +196,11 @@ async def get_vuln_cache(
     data = read_vuln_cache(repo_type, owner, repo, language, version)
     if data is None:
         raise HTTPException(status_code=404, detail="No vulnerability scan found")
-    return data
+    from api.vuln_scanner.models import rebuild_graph_from_report
+
+    # Older reports were saved with the previous graph shape; rebuilding from
+    # the stored findings gives them the current node meaning, no rescan.
+    return rebuild_graph_from_report(data)
 
 
 @router.get("/api/vuln_cache/releases")
@@ -206,7 +250,8 @@ async def ws_web_vuln_scan(websocket: WebSocket):
         report_dict = report.to_dict()
         saved_version: Optional[int] = None
         try:
-            _, saved_version = save_web_vuln_cache(report_dict)
+            saved_path, saved_version = save_web_vuln_cache(report_dict)
+            _remember_scan(saved_path, "website", saved_version)
         except Exception as exc:
             logger.warning("Failed to persist website scan cache: %s", exc)
         await websocket.send_json(

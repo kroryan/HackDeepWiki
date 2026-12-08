@@ -56,10 +56,10 @@ async def get_repo_structure_endpoint(request_data: RepoStructureRequest):
 
 
 async def _socket_error(websocket: WebSocket, exc: Exception) -> None:
-    logger.error("Source operation failed: %s", exc)
+    logger.error("Source operation failed: %r", exc)
     try:
         await websocket.send_json(
-            {"type": "error", "message": sanitize_error_message(exc)}
+            {"type": "error", "message": sanitize_error_message(str(exc) or type(exc).__name__)}
         )
     except Exception:
         logger.debug("Source operation socket already closed")

@@ -1,10 +1,12 @@
 'use client';
 
-import React, { Component, ReactNode, useEffect, useState } from 'react';
+import React, { Component, ReactNode, useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { FaCompress, FaExpand } from 'react-icons/fa';
 import { GraphData, GraphNode } from './types';
-import VulnGraph2D from './VulnGraph2D';
+import VulnGraph2D, { MAX_CVE_NODES_2D, HARD_NODE_CAP_2D } from './VulnGraph2D';
+import { capGraph, hiddenSummary, MAX_CVES_3D, HARD_NODE_CAP_3D } from './config/cap';
+import { NODE_COLORS, PACKAGE_GROUP_COLORS, SEVERITY_COLORS, DIM_COLOR } from './config/colors';
 
 interface Props {
   graph: GraphData;
@@ -43,6 +45,12 @@ export default function VulnGraph3D({ graph, onNodeClick, height = 460 }: Props)
   }, [isMaximized]);
 
   const effectiveHeight = isMaximized ? '100%' : height;
+  // Same budgets as the views use, so the notice says exactly what is hidden.
+  const truncation = useMemo(
+    () => hiddenSummary(mode === '3d' ? capGraph(graph, MAX_CVES_3D, HARD_NODE_CAP_3D) : capGraph(graph, MAX_CVE_NODES_2D, HARD_NODE_CAP_2D)),
+    [graph, mode],
+  );
+  const types = useMemo(() => new Set((graph?.nodes ?? []).map((n) => n.type)), [graph]);
 
   const toolbar = (
     <div className="flex items-center gap-2 mb-2">
@@ -63,7 +71,9 @@ export default function VulnGraph3D({ graph, onNodeClick, height = 460 }: Props)
         </button>
       </div>
       <span className="text-[11px] text-[var(--muted)]">
-        click a CVE node for details · drag to rotate · scroll to zoom
+        {mode === '3d'
+          ? 'click any node for what it means · drag to rotate · scroll to zoom'
+          : 'click any node for what it means'}
       </span>
       <button
         type="button"
@@ -85,8 +95,10 @@ export default function VulnGraph3D({ graph, onNodeClick, height = 460 }: Props)
           <VulnGraph3DInner graph={graph} onNodeClick={onNodeClick} height={effectiveHeight} />
         </ErrorBoundaryFallback>
       ) : (
-        <VulnGraph2D graph={graph} height={effectiveHeight} />
+        <VulnGraph2D graph={graph} height={effectiveHeight} onNodeClick={onNodeClick} />
       )}
+      <Legend types={types} />
+      {truncation && <p className="mt-1 text-[11px] text-amber-500">{truncation}</p>}
     </div>
   );
 
@@ -103,6 +115,48 @@ export default function VulnGraph3D({ graph, onNodeClick, height = 460 }: Props)
     <div>
       {toolbar}
       {graphArea}
+    </div>
+  );
+}
+
+// --- Legend: only the entries this graph actually contains ---
+
+function Swatch({ color, label, dashed }: { color: string; label: string; dashed?: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="inline-block w-2.5 h-2.5 rounded-full"
+            style={{ background: color, outline: dashed ? '1px dashed #94a3b8' : undefined }} />
+      {label}
+    </span>
+  );
+}
+
+function Legend({ types }: { types: Set<string> }) {
+  const has = (t: string) => types.has(t);
+  return (
+    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--muted)]">
+      {(has('cve') || has('finding')) && (
+        <>
+          <Swatch color={SEVERITY_COLORS.CRITICAL} label="critical" />
+          <Swatch color={SEVERITY_COLORS.HIGH} label="high" />
+          <Swatch color={SEVERITY_COLORS.MEDIUM} label="medium" />
+          <Swatch color={SEVERITY_COLORS.LOW} label="low" />
+        </>
+      )}
+      {has('package') && (
+        <>
+          <Swatch color={PACKAGE_GROUP_COLORS.client} label="package · client (browser)" />
+          <Swatch color={PACKAGE_GROUP_COLORS.server} label="package · server" />
+          <Swatch color={DIM_COLOR} label="◌ not imported (lower risk)" dashed />
+          <span>⚡ calls the vulnerable code</span>
+        </>
+      )}
+      {has('cwe') && <Swatch color={NODE_COLORS.cwe || '#a855f7'} label="weakness (CWE)" />}
+      {has('fix') && <Swatch color={NODE_COLORS.fix || '#22c55e'} label="fix (upgrade)" />}
+      {has('file') && <Swatch color={NODE_COLORS.file || '#94a3b8'} label="source file using it" />}
+      {has('site') && <Swatch color={NODE_COLORS.site || '#e2e8f0'} label="site" />}
+      {has('technology') && <Swatch color={NODE_COLORS.technology || '#3b82f6'} label="technology" />}
+      {has('category') && <Swatch color={NODE_COLORS.category || '#a855f7'} label="category" />}
     </div>
   );
 }

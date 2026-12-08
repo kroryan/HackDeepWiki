@@ -40,7 +40,23 @@ async def _import_memory(payload: dict) -> dict:
     )
 
 
+async def _upgrade_structure(payload: dict) -> dict:
+    from api.memory.wiki_graph import upgrade_release
+
+    return await asyncio.to_thread(upgrade_release, **payload)
+
+
+async def _record_security(payload: dict) -> dict:
+    from api.memory.wiki_graph import record_security_file
+
+    return await asyncio.to_thread(
+        record_security_file, payload["path"], payload["kind"], int(payload["scan_version"]),
+    )
+
+
 def register_memory_jobs() -> None:
     register_handler("engraphis.release", _record_release)
     register_handler("engraphis.content", _record_content)
     register_handler("engraphis.import", _import_memory)
+    register_handler("engraphis.structure", _upgrade_structure)
+    register_handler("engraphis.security", _record_security)

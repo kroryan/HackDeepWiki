@@ -9,6 +9,8 @@ import WebFindingDetailDrawer from './WebFindingDetailDrawer';
 import VulnRemediationPlan from './VulnRemediationPlan';
 import VulnExploitationPlan, { ExploitationItem } from './VulnExploitationPlan';
 import VulnGraph3D from './VulnGraph3D';
+import GraphNodePanel, { describeWebNode } from './GraphNodePanel';
+import { GraphNode } from './types';
 import ScanReleaseSelector from './ScanReleaseSelector';
 
 interface Props {
@@ -32,6 +34,7 @@ export default function WebVulnSection({
 }: Props) {
   const [tab, setTab] = useState<Tab>('exposure');
   const [selected, setSelected] = useState<WebFinding | null>(null);
+  const [graphNode, setGraphNode] = useState<GraphNode | null>(null);
 
   const enabledTabs = useMemo<Tab[]>(() => {
     if (!report) return ['headers', 'cookies', 'tls', 'exposure', 'cve', 'graph'];
@@ -137,15 +140,13 @@ export default function WebVulnSection({
       </div>
 
       {activeTab === 'graph' ? (
-        <VulnGraph3D
-          graph={report.graph}
-          onNodeClick={(node) => {
-            if (node.type !== 'cve' && node.type !== 'finding') return;
-            const rawId = node.id.replace(/^(cve|finding):/, '');
-            const f = report.all_findings.find((x) => x.id === rawId) || null;
-            setSelected(f);
-          }}
-        />
+        <div>
+          <VulnGraph3D graph={report.graph} onNodeClick={setGraphNode} />
+          <GraphNodePanel
+            details={graphNode ? describeWebNode(graphNode, report, setSelected) : null}
+            onClose={() => setGraphNode(null)}
+          />
+        </div>
       ) : activeTab === 'solutions' ? (
         <VulnRemediationPlan plan={report.remediation_plan} />
       ) : activeTab === 'exploitation' ? (

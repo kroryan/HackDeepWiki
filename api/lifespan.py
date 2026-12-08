@@ -34,11 +34,20 @@ async def application_lifespan(_app):
     try:
         from api.memory.service import get_memory_service
 
-        threading.Thread(
-            target=lambda: get_memory_service().status(),
-            name="engraphis-warmup",
-            daemon=True,
-        ).start()
+        def _warmup() -> None:
+            get_memory_service().status()
+            # Upgrade memory of wikis/scans saved before the structured
+            # memory existed -- no regeneration, no LLM calls.
+            try:
+                from api.memory.wiki_graph import enqueue_backfill
+
+                queued = enqueue_backfill()
+                if queued:
+                    logger.info("Engraphis backfill: queued %s memory upgrade job(s)", queued)
+            except Exception as exc:  # optional maintenance boundary
+                logger.warning("Engraphis backfill skipped: %s", exc)
+
+        threading.Thread(target=_warmup, name="engraphis-warmup", daemon=True).start()
     except Exception as exc:  # optional adapter boundary
         logger.warning("Engraphis warmup skipped: %s", exc)
 

@@ -1,30 +1,49 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import Mermaid from '@/components/Mermaid';
-import { GraphData, GraphNode, Severity } from './types';
-import { SEVERITY_COLORS } from './config/colors';
+import { GraphData, GraphNode } from './types';
+import { SEVERITY_COLORS, PACKAGE_GROUP_COLORS, REACHABILITY_INFO, DIM_COLOR } from './config/colors';
+import { capGraph } from './config/cap';
 
 interface Props {
   graph: GraphData;
   height?: number | string;
+  onNodeClick?: (node: GraphNode) => void;
 }
 
-const MAX_CVE_NODES = 40; // keep the mermaid diagram readable
+export const MAX_CVE_NODES_2D = 40; // keep the mermaid diagram readable
+export const HARD_NODE_CAP_2D = 250;
 
 /**
  * Renders the vulnerability graph as a Mermaid flowchart (always available,
  * no extra deps). Used both as a standalone "2D" view and as the automatic
- * fallback when the 3D view can't load.
+ * fallback when the 3D view can't load. Nodes are clickable like in 3D.
  */
-export default function VulnGraph2D({ graph: graphIn, height = 460 }: Props) {
-  // Defensive: a malformed/legacy report could theoretically still reach
-  // here without nodes/links (the backend now backfills both, but this is
-  // the last line of defense against crashing the whole panel over it).
-  const graph: GraphData = useMemo(() => ({ nodes: graphIn?.nodes ?? [], links: graphIn?.links ?? [] }), [graphIn]);
-  const chart = useMemo(() => buildMermaid(graph), [graph]);
+export default function VulnGraph2D({ graph: graphIn, height = 460, onNodeClick }: Props) {
+  const capped = useMemo(() => capGraph(graphIn, MAX_CVE_NODES_2D, HARD_NODE_CAP_2D), [graphIn]);
+  const chart = useMemo(() => buildMermaid(capped.graph), [capped]);
+  const bySid = useMemo(() => {
+    const map = new Map<string, GraphNode>();
+    for (const n of capped.graph.nodes) map.set(sanitizeId(n.id), n);
+    return map;
+  }, [capped]);
 
-  if (!graph.nodes.length) {
+  // Mermaid renders each node as <g class="node" id="flowchart-<sid>-<n>">;
+  // one delegated listener maps a click back to the graph node.
+  const handleClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (!onNodeClick) return;
+    const el = (event.target as Element).closest?.('g.node');
+    if (!el) return;
+    // mermaid 11 sets data-id to the source id; older builds only encode it
+    // in the DOM id ("[prefix-]flowchart-<sid>-<n>").
+    const dataId = el.getAttribute('data-id') || '';
+    const match = `-${el.id}`.match(/-(n[A-Za-z0-9_]+)-\d+$/);
+    const node = bySid.get(dataId) || (match ? bySid.get(match[1]) : undefined);
+    if (node) onNodeClick(node);
+  }, [bySid, onNodeClick]);
+
+  if (!capped.graph.nodes.length) {
     return (
       <div className="flex items-center justify-center text-[var(--muted)] text-sm"
            style={{ height }}>
@@ -34,54 +53,36 @@ export default function VulnGraph2D({ graph: graphIn, height = 460 }: Props) {
   }
 
   return (
-    <div style={{ height }} className="overflow-auto rounded-md border border-[var(--border-color)] bg-[var(--card-bg)] p-2">
+    <div
+      style={{ height }}
+      onClick={handleClick}
+      className={`overflow-auto rounded-md border border-[var(--border-color)] bg-[var(--card-bg)] p-2 ${onNodeClick ? '[&_g.node]:cursor-pointer' : ''}`}
+    >
       <Mermaid chart={chart} zoomingEnabled />
     </div>
   );
 }
 
-function sanitizeId(id: string): string {
+export function sanitizeId(id: string): string {
   return 'n' + id.replace(/[^A-Za-z0-9]/g, '_');
 }
 
 function buildMermaid(graph: GraphData): string {
-  // Rank CVE nodes by severity, keep only the worst MAX_CVE_NODES to avoid
-  // exploding mermaid on huge reports. Every other node type (site/category/
-  // finding/technology/package/cwe/fix/file) is structural, not per-CVE, so
-  // it's always kept -- capping only CVEs is what keeps a website scan's
-  // graph (mostly non-CVE header/cookie/TLS findings) from being reduced to
-  // near-nothing, since most of it has no 'cve' node to hang off of.
-  const sevRank: Record<Severity, number> = {
-    CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, UNKNOWN: 4,
-  };
-  const cveNodesKept = graph.nodes
-    .filter((n) => n.type === 'cve')
-    .sort((a, b) => (sevRank[a.severity || 'UNKNOWN'] - sevRank[b.severity || 'UNKNOWN']))
-    .slice(0, MAX_CVE_NODES);
-  const keepIds = new Set<string>(graph.nodes.filter((n) => n.type !== 'cve').map((n) => n.id));
-  for (const n of cveNodesKept) keepIds.add(n.id);
-
-  const keepLinks = graph.links.filter((l) => keepIds.has(l.source) && keepIds.has(l.target));
-  const keepNodes = graph.nodes.filter((n) => keepIds.has(n.id));
-
   const lines: string[] = ['graph LR'];
-
-  for (const node of keepNodes) {
-    lines.push(`  ${nodeLine(node)}`);
-  }
-  for (const link of keepLinks) {
-    lines.push(
-      `  ${sanitizeId(link.source)} -->|${link.label}| ${sanitizeId(link.target)}`,
-    );
+  for (const node of graph.nodes) lines.push(`  ${nodeLine(node)}`);
+  for (const link of graph.links) {
+    lines.push(`  ${sanitizeId(link.source)} -->|${link.label}| ${sanitizeId(link.target)}`);
   }
 
-  // classDef colours
   lines.push(`  classDef crit fill:${SEVERITY_COLORS.CRITICAL},color:#fff,stroke:#7f1d1d;`);
   lines.push(`  classDef high fill:${SEVERITY_COLORS.HIGH},color:#fff,stroke:#7f1d1d;`);
   lines.push(`  classDef med fill:${SEVERITY_COLORS.MEDIUM},color:#000,stroke:#78350f;`);
   lines.push(`  classDef low fill:${SEVERITY_COLORS.LOW},color:#fff,stroke:#14532d;`);
   lines.push(`  classDef unk fill:${SEVERITY_COLORS.UNKNOWN},color:#fff,stroke:#334155;`);
-  lines.push(`  classDef pkg fill:#3b82f6,color:#fff,stroke:#1e3a8a;`);
+  lines.push(`  classDef pkg fill:${PACKAGE_GROUP_COLORS.dependency},color:#fff,stroke:#1e3a8a;`);
+  lines.push(`  classDef pkgclient fill:${PACKAGE_GROUP_COLORS.client},color:#000,stroke:#0c4a6e;`);
+  lines.push(`  classDef pkgserver fill:${PACKAGE_GROUP_COLORS.server},color:#fff,stroke:#312e81;`);
+  lines.push(`  classDef dim fill:${DIM_COLOR},color:#e2e8f0,stroke:#334155,stroke-dasharray:4 3;`);
   lines.push(`  classDef cwe fill:#a855f7,color:#fff,stroke:#581c87;`);
   lines.push(`  classDef fix fill:#22c55e,color:#fff,stroke:#14532d;`);
   lines.push(`  classDef file fill:#94a3b8,color:#000,stroke:#334155;`);
@@ -90,43 +91,54 @@ function buildMermaid(graph: GraphData): string {
   lines.push(`  classDef cat fill:#a855f7,color:#fff,stroke:#581c87;`);
   lines.push(`  classDef finding fill:#f59e0b,color:#000,stroke:#78350f;`);
 
-  // assign classes
-  const classAssign: string[] = [];
-  for (const node of keepNodes) {
-    const sid = sanitizeId(node.id);
-    if (node.type === 'cve' || node.type === 'finding') {
-      const cls = node.severity === 'CRITICAL' ? 'crit'
+  for (const node of graph.nodes) {
+    lines.push(`  class ${sanitizeId(node.id)} ${classFor(node)};`);
+  }
+  return lines.join('\n');
+}
+
+function classFor(node: GraphNode): string {
+  if (node.reachability && REACHABILITY_INFO[node.reachability]?.dim
+      && (node.type === 'cve' || node.type === 'package')) return 'dim';
+  switch (node.type) {
+    case 'cve':
+    case 'finding':
+      return node.severity === 'CRITICAL' ? 'crit'
         : node.severity === 'HIGH' ? 'high'
         : node.severity === 'MEDIUM' ? 'med'
         : node.severity === 'LOW' ? 'low' : 'unk';
-      classAssign.push(`class ${sid} ${cls};`);
-    } else if (node.type === 'package') classAssign.push(`class ${sid} pkg;`);
-    else if (node.type === 'cwe') classAssign.push(`class ${sid} cwe;`);
-    else if (node.type === 'fix') classAssign.push(`class ${sid} fix;`);
-    else if (node.type === 'file') classAssign.push(`class ${sid} file;`);
-    else if (node.type === 'site') classAssign.push(`class ${sid} site;`);
-    else if (node.type === 'technology') classAssign.push(`class ${sid} tech;`);
-    else if (node.type === 'category') classAssign.push(`class ${sid} cat;`);
+    case 'package':
+      return node.group === 'client' ? 'pkgclient' : node.group === 'server' ? 'pkgserver' : 'pkg';
+    case 'technology':
+      return 'tech';
+    case 'category':
+      return 'cat';
+    default:
+      return node.type;
   }
-  lines.push(...classAssign);
-
-  return lines.join('\n');
 }
 
 function nodeLine(node: GraphNode): string {
   const sid = sanitizeId(node.id);
   const label = escapeMermaid(node.label);
+  const marker = node.reachability ? REACHABILITY_INFO[node.reachability]?.marker : '';
+  const m = marker ? `${marker} ` : '';
   if (node.type === 'cve') {
     const sev = node.severity || 'UNKNOWN';
     const cvss = node.cvss_score != null ? ` ${node.cvss_score.toFixed(1)}` : '';
-    return `${sid}["🔴 ${label}<br/>${sev}${cvss}"]`;
+    return `${sid}["${m}🔴 ${label}<br/>${sev}${cvss}"]`;
   }
   if (node.type === 'finding') {
-    const sev = node.severity || 'UNKNOWN';
-    return `${sid}["⚠️ ${label}<br/>${sev}"]`;
+    return `${sid}["⚠️ ${label}<br/>${node.severity || 'UNKNOWN'}"]`;
   }
-  if (node.type === 'package') return `${sid}["📦 ${label}"]`;
-  if (node.type === 'cwe') return `${sid}["🏷️ ${label}"]`;
+  if (node.type === 'package') {
+    const count = node.cve_count ? `<br/>${node.cve_count} CVE${node.cve_count === 1 ? '' : 's'}` : '';
+    const traits = [node.direct === false ? 'transitive' : '', node.dev ? 'dev' : ''].filter(Boolean).join(' · ');
+    return `${sid}["${m}📦 ${label}${count}${traits ? ` · ${traits}` : ''}"]`;
+  }
+  if (node.type === 'cwe') {
+    return `${sid}["🏷️ ${label}${node.title ? `<br/>${escapeMermaid(node.title)}` : ''}"]`;
+  }
   if (node.type === 'fix') return `${sid}["🛡️ ${label}"]`;
   if (node.type === 'site') return `${sid}["🌐 ${label}"]`;
   if (node.type === 'technology') return `${sid}["🧩 ${label}"]`;
@@ -136,5 +148,5 @@ function nodeLine(node: GraphNode): string {
 
 function escapeMermaid(s: string): string {
   // mermaid node text with htmlLabels: escape quotes and brackets
-  return s.replace(/"/g, "'").replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;'));
+  return (s || '').replace(/"/g, "'").replace(/[<>]/g, (c) => (c === '<' ? '&lt;' : '&gt;'));
 }

@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import {
   VulnReport,
   CVEFinding,
+  GraphNode,
   VulnScanStatus,
   ScanRelease,
 } from './types';
@@ -11,6 +12,7 @@ import VulnOverview from './VulnOverview';
 import VulnFindingCard from './VulnFindingCard';
 import VulnDetailDrawer from './VulnDetailDrawer';
 import VulnGraph3D from './VulnGraph3D';
+import GraphNodePanel, { describeDependencyNode } from './GraphNodePanel';
 import VulnRemediationPlan from './VulnRemediationPlan';
 import VulnExploitationPlan, { ExploitationItem } from './VulnExploitationPlan';
 import ScanReleaseSelector from './ScanReleaseSelector';
@@ -40,6 +42,7 @@ export default function VulnSection({
   const [tab, setTab] = useState<Tab>('client');
   const [selected, setSelected] = useState<CVEFinding | null>(null);
   const [selectedCode, setSelectedCode] = useState<WebFinding | null>(null);
+  const [graphNode, setGraphNode] = useState<GraphNode | null>(null);
 
   const enabledTabs = useMemo<Tab[]>(() => {
     if (!report) return ['client', 'server', 'dependencies', 'graph'];
@@ -146,15 +149,13 @@ export default function VulnSection({
       </div>
 
       {activeTab === 'graph' ? (
-        <VulnGraph3D
-          graph={report.graph}
-          onNodeClick={(node) => {
-            // open the drawer with the matching finding when a CVE node is clicked
-            if (node.type !== 'cve') return;
-            const f = report.all_findings.find((x) => x.id === node.label) || null;
-            setSelected(f);
-          }}
-        />
+        <div>
+          <VulnGraph3D graph={report.graph} onNodeClick={setGraphNode} />
+          <GraphNodePanel
+            details={graphNode ? describeDependencyNode(graphNode, report, setSelected) : null}
+            onClose={() => setGraphNode(null)}
+          />
+        </div>
       ) : activeTab === 'code' ? (
         codeFindings(report).length === 0 ? (
           <div className="p-6 rounded-md border border-[var(--border-color)] bg-[var(--card-bg)] text-sm text-[var(--muted)]">

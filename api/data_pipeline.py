@@ -267,42 +267,49 @@ async def clone_repo_with_progress(repo_url: str, local_path: str, repo_type: st
     # May download portable MinGit on first Windows run; keep it off the loop.
     git_bin = await asyncio.to_thread(git_executable)
 
-    proc = await asyncio.create_subprocess_exec(
-        git_bin, "clone", "--progress", "--depth=1", "--single-branch", clone_url, local_path,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    # git runs in a worker thread with a plain subprocess, not
+    # asyncio.create_subprocess_exec: on Windows uvicorn's reload/worker mode
+    # runs a SelectorEventLoop, which has no subprocess support and raises a
+    # message-less NotImplementedError -- the clone never started, and a
+    # forced refresh left an empty directory behind. Progress lines are
+    # handed back to the loop through a queue as git prints them.
+    loop = asyncio.get_running_loop()
+    lines: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
+    stderr_chunks: list = []
 
-    buffer = ""
-    stderr_chunks = []
-
-    async def pump_stderr():
-        nonlocal buffer
-        while True:
-            chunk = await proc.stderr.read(256)
-            if not chunk:
-                break
-            stderr_chunks.append(chunk)
-            buffer += chunk.decode("utf-8", errors="replace")
+    def run_git() -> int:
+        proc = subprocess.Popen(
+            [git_bin, "clone", "--progress", "--depth=1", "--single-branch", clone_url, local_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        buffer = ""
+        try:
             while True:
-                cr, nl = buffer.find("\r"), buffer.find("\n")
-                candidates = [i for i in (cr, nl) if i != -1]
-                if not candidates:
+                chunk = proc.stderr.read(256)
+                if not chunk:
                     break
-                idx = min(candidates)
-                line, buffer = buffer[:idx], buffer[idx + 1:]
-                parsed = _parse_git_progress_line(line)
-                if parsed and on_progress:
-                    await on_progress(parsed)
+                stderr_chunks.append(chunk)
+                buffer += chunk.decode("utf-8", errors="replace")
+                parts = re.split(r"[\r\n]", buffer)
+                buffer = parts.pop()
+                for line in parts:
+                    loop.call_soon_threadsafe(lines.put_nowait, line)
+        finally:
+            proc.stderr.close()
+            returncode = proc.wait()
+            loop.call_soon_threadsafe(lines.put_nowait, None)
+        return returncode
 
-    async def drain_stdout():
-        while True:
-            chunk = await proc.stdout.read(256)
-            if not chunk:
-                break
-
-    await asyncio.gather(pump_stderr(), drain_stdout())
-    returncode = await proc.wait()
+    git_task = asyncio.create_task(asyncio.to_thread(run_git))
+    while True:
+        line = await lines.get()
+        if line is None:
+            break
+        parsed = _parse_git_progress_line(line)
+        if parsed and on_progress:
+            await on_progress(parsed)
+    returncode = await git_task
 
     if returncode != 0:
         error_msg = _sanitize_clone_error(b"".join(stderr_chunks).decode("utf-8", errors="replace"), access_token)

@@ -38,3 +38,23 @@ export const NODE_COLORS: Record<string, string> = {
 export function severityColor(sev: Severity): string {
   return SEVERITY_COLORS[sev] ?? SEVERITY_COLORS.UNKNOWN;
 }
+// Packages are tinted by where they run, so the graph separates the attack
+// surface a browser ships from what only the server executes.
+export const PACKAGE_GROUP_COLORS: Record<string, string> = {
+  client: '#38bdf8', // sky -- shipped to the browser
+  server: '#6366f1', // indigo -- runs on the server
+  dependency: '#3b82f6', // blue -- not classified
+};
+
+// Static reachability verdicts (api/vuln_scanner/dep_parser.assess_reachability),
+// most to least dangerous, with the text every graph view shows for them.
+export const REACHABILITY_INFO: Record<string, { label: string; marker: string; dim: boolean }> = {
+  vulnerable_symbol_used: { label: 'Calls the vulnerable code', marker: '⚡', dim: false },
+  imported: { label: 'Imported by the code', marker: '', dim: false },
+  imported_symbol_not_seen: { label: 'Imported, vulnerable function not seen', marker: '', dim: false },
+  unknown: { label: 'Reachability unknown', marker: '', dim: false },
+  not_imported: { label: 'Not imported (lower risk)', marker: '◌', dim: true },
+};
+
+// Faded variant for nodes the code never reaches.
+export const DIM_COLOR = '#475569';

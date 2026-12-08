@@ -238,26 +238,46 @@ async def mindmap_endpoint(
     repo: str,
     repo_type: str = Query("github"),
     language: str = Query("en"),
+    version: Optional[int] = Query(None, ge=0, description="Wiki release (default: latest)"),
 ):
-    cached = await read_wiki_cache(owner, repo, repo_type, language)
+    cached = await read_wiki_cache(
+        owner, repo, repo_type, normalize_language(language), version=version
+    )
     if not cached:
         raise HTTPException(status_code=404, detail="No wiki generated")
     structure = cached.wiki_structure
     sections = {section.id: section for section in structure.sections or []}
     pages = {page.id: page for page in structure.pages or []}
+    placed: set = set()
 
     def page_node(page_id: str) -> dict:
+        placed.add(page_id)
         page = pages.get(page_id)
-        return (
-            {"id": page.id, "title": page.title, "related": page.relatedPages or []}
-            if page
-            else {"id": page_id, "title": page_id}
-        )
+        if not page:
+            return {"id": page_id, "title": page_id, "missing": True}
+        # Related pages resolved to real pages, with their titles, so a
+        # mind-map link always points somewhere and says where.
+        related = [
+            {"id": rid, "title": pages[rid].title}
+            for rid in page.relatedPages or []
+            if rid in pages and rid != page.id
+        ]
+        return {
+            "id": page.id,
+            "title": page.title,
+            "importance": page.importance,
+            "files": page.filePaths or [],
+            "related": related,
+        }
+
+    visiting: set = set()
 
     def section_node(section_id: str) -> dict:
         section = sections.get(section_id)
-        if not section:
-            return {"id": section_id, "title": section_id, "children": []}
+        if not section or section_id in visiting:
+            # Missing, or a cycle in model-generated subsections.
+            return {"id": section_id, "title": section.title if section else section_id, "children": []}
+        visiting.add(section_id)
         children = [section_node(child) for child in section.subsections or []]
         children.extend(page_node(page_id) for page_id in section.pages or [])
         return {"id": section.id, "title": section.title, "children": children}
@@ -267,8 +287,13 @@ async def mindmap_endpoint(
         if structure.rootSections
         else [page_node(page.id) for page in structure.pages or []]
     )
+    # Pages that no section lists used to vanish from the map entirely.
+    orphans = [page_node(page.id) for page in structure.pages or [] if page.id not in placed]
+    if orphans:
+        tree.append({"id": "__unsectioned__", "title": "Other pages", "children": orphans})
     return {
         "title": structure.title or f"{owner}/{repo}",
         "description": structure.description or "",
+        "version": cached.version,
         "tree": tree,
     }

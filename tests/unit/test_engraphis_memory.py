@@ -245,3 +245,73 @@ def test_capture_chat_exchange_stores_and_connects_real_answers(memory):
     assert "SEARCH_WIKI:" not in rows[0]["content"]
     assert (rows[1]["id"], rows[0]["id"], "follows") in _edges(
         memory, "acme_widgets_v1")
+
+
+# -- structured wiki memory (sections, related pages, diagrams) -------------
+
+_STRUCTURE = {
+    "id": "wiki", "title": "Widgets", "description": "Widget factory",
+    "pages": [
+        {"id": "p1", "title": "Architecture", "content": "", "filePaths": ["src/app.py"],
+         "importance": "high", "relatedPages": ["p2"]},
+        {"id": "p2", "title": "Storage", "content": "", "filePaths": ["src/db.py"],
+         "importance": "medium", "relatedPages": ["p1", "missing"]},
+    ],
+    "sections": [
+        {"id": "s1", "title": "Overview", "pages": ["p1"], "subsections": ["s2"]},
+        {"id": "s2", "title": "Data", "pages": ["p2"], "subsections": []},
+    ],
+    "rootSections": ["s1"],
+}
+_PAGES = {
+    "p1": {"id": "p1", "title": "Architecture", "filePaths": ["src/app.py"], "importance": "high",
+           "relatedPages": ["p2"],
+           "content": "The app.\n```mermaid\ngraph TD\n  A[Web UI] --> B[API]\n```\n"},
+    "p2": {"id": "p2", "title": "Storage", "filePaths": ["src/db.py"], "importance": "medium",
+           "relatedPages": ["p1"], "content": "SQLite storage."},
+}
+
+
+def _kinds(eng, workspace):
+    from api.memory.wiki_graph import _meta
+
+    dump = eng._service.export_workspace(workspace=workspace)
+    return [(_meta(m).get("kind"), m.get("content") or "") for m in dump["memories"]]
+
+
+def test_wiki_ingestion_records_sections_related_pages_and_diagrams(memory):
+    memory.record_wiki_content(owner="acme", repo="widgets", version=1,
+                               wiki_structure=_STRUCTURE, generated_pages=_PAGES)
+    kinds = _kinds(memory, "acme_widgets_v1")
+    assert sum(1 for k, _ in kinds if k == "wiki_section") == 2
+    diagrams = [c for k, c in kinds if k == "wiki_diagram"]
+    assert len(diagrams) == 1 and "Web UI → API" in diagrams[0]
+    relations = [r for _, _, r in _edges(memory, "acme_widgets_v1")]
+    assert "related" in relations
+    assert relations.count("part_of") >= 6  # pages->sections, s2->s1, s1->overview, diagram->page
+
+
+def test_existing_release_is_upgraded_in_place_without_duplicates(memory, monkeypatch):
+    from api.memory import wiki_graph
+
+    # An "old" ingestion: page memories only, as before this feature existed.
+    with monkeypatch.context() as patch:
+        patch.setattr(wiki_graph, "enrich_wiki_memory", lambda **_: {})
+        memory.record_wiki_content(owner="acme", repo="widgets", version=1,
+                                   wiki_structure=_STRUCTURE, generated_pages=_PAGES)
+    before = _kinds(memory, "acme_widgets_v1")
+    assert not any(k == "wiki_section" for k, _ in before)
+
+    overview_id, page_ids = wiki_graph.existing_ids("acme_widgets_v1")
+    assert overview_id and set(page_ids) == {"p1", "p2"}
+    pages = memory._pages_from_structure(_STRUCTURE, _PAGES)
+    stats = wiki_graph.enrich_wiki_memory(owner="acme", repo="widgets", version=1,
+                                          wiki_structure=_STRUCTURE, pages=pages,
+                                          page_ids=page_ids, overview_id=overview_id)
+    assert stats["sections"] == 2 and stats["related"] >= 1 and stats["diagrams"] == 1
+    after = _kinds(memory, "acme_widgets_v1")
+    assert sum(1 for k, _ in after if k == "wiki_page") == sum(1 for k, _ in before if k == "wiki_page")
+    # Idempotent: a second run is a no-op.
+    assert wiki_graph.enrich_wiki_memory(owner="acme", repo="widgets", version=1,
+                                         wiki_structure=_STRUCTURE, pages=pages,
+                                         page_ids=page_ids, overview_id=overview_id) == {"skipped": True}

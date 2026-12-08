@@ -121,7 +121,10 @@ def test_memory_job_registration(monkeypatch):
         lambda kind, handler: registered.__setitem__(kind, handler),
     )
     register_memory_jobs()
-    assert set(registered) == {"engraphis.release", "engraphis.content", "engraphis.import"}
+    assert set(registered) == {
+        "engraphis.release", "engraphis.content", "engraphis.import",
+        "engraphis.structure", "engraphis.security",
+    }
 
 
 def test_wiki_ingestion_is_enqueued_durably(monkeypatch):

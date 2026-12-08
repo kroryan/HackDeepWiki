@@ -76,6 +76,13 @@ export interface GraphNode {
   cvss_score?: number | null;
   cve_count?: number | null;
   group?: VulnCategory | null;
+  // Meaning carried by the node (absent on graphs saved by older versions):
+  reachability?: Reachability | null; // package/cve: worst case across findings
+  dev?: boolean | null; // package
+  direct?: boolean | null; // package
+  title?: string | null; // cwe: weakness name; fix: target version
+  command?: string | null; // fix: exact upgrade command
+  kind?: 'import' | 'use' | 'symbol' | null; // file: how the package is used there
 }
 
 export interface GraphLink {
