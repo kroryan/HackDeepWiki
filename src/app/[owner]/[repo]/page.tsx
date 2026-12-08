@@ -2335,6 +2335,15 @@ IMPORTANT:
       if (format === 'zim') {
         exportBody.description = wikiStructure.description;
         exportBody.language = language;
+        // Embedded (hidden) in the archive so "Import wiki export" can
+        // restore the wiki exactly, not just from the rendered HTML.
+        exportBody.sections = wikiStructure.sections || [];
+        exportBody.root_sections = wikiStructure.rootSections || [];
+        exportBody.provider = selectedProviderState;
+        exportBody.model = selectedModelState;
+        exportBody.repo_type = effectiveRepoInfo.type;
+        exportBody.owner = effectiveRepoInfo.owner;
+        exportBody.repo = effectiveRepoInfo.repo;
       }
 
       // Make API call to export wiki

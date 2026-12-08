@@ -87,6 +87,16 @@ async def export_wiki(request: WikiExportRequest):
                 title=request.title or f"{repo_name} Wiki",
                 description=request.description or "",
                 language=request.language or "en",
+                source_manifest={
+                    "repo_type": request.repo_type or "",
+                    "owner": request.owner or "",
+                    "repo": request.repo or "",
+                    "provider": request.provider or "",
+                    "model": request.model or "",
+                    "wiki_version": request.version,
+                    "sections": [s.model_dump() for s in request.sections or []],
+                    "root_sections": request.root_sections or [],
+                },
             )
             suffix = f"_v{request.version}" if request.version else ""
             filename = f"{repo_name}_wiki{suffix}_{timestamp}.zim"

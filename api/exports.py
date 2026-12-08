@@ -108,6 +108,7 @@ def generate_zim_export(
     title: str,
     description: str,
     language: str,
+    source_manifest: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """Generate an offline .zim archive of the wiki pages.
 
@@ -115,8 +116,32 @@ def generate_zim_export(
     filesystem path, not an in-memory buffer) and reads it back into bytes,
     matching every other export format's `content: bytes` return shape so
     the /export/wiki route stays a single uniform Response(...) call.
+
+    The rendered HTML is lossy (Markdown, source-file lists, related pages
+    and the section tree are gone), so the archive also carries the wiki's
+    source as a hidden, non-article ``hdw/wiki.json`` item -- an hdwreader
+    style manifest with each page's Markdown inline -- which lets
+    api.wiki_import restore the wiki exactly. ``source_manifest`` supplies
+    the identity/section fields; readers like Kiwix never list it.
     """
-    from api.zim_export import ZimPageSpec, build_zim
+    from api.wiki_import import ZIM_SOURCE_ITEM_PATH
+    from api.zim_export import ZimAssetSpec, ZimPageSpec, build_zim
+
+    manifest: Dict[str, Any] = {
+        "format_version": HDWREADER_FORMAT_VERSION,
+        "app": "hackdeepwiki",
+        "repo_url": repo_url,
+        "title": title,
+        "description": description,
+        "language": language,
+        **(source_manifest or {}),
+        "pages": [page.model_dump() for page in pages],
+    }
+    source_item = ZimAssetSpec(
+        archive_path=ZIM_SOURCE_ITEM_PATH,
+        data=json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+        mimetype="application/json",
+    )
 
     fd, tmp_path = tempfile.mkstemp(suffix=".zim")
     os.close(fd)
@@ -134,6 +159,7 @@ def generate_zim_export(
                 ZimPageSpec(page_id=page.id, title=page.title, markdown=page.content)
                 for page in pages
             ],
+            assets=[source_item],
             index_intro_html=f'<p><a href="{html_lib.escape(repo_url)}">{html_lib.escape(repo_url)}</a></p>',
         )
         with open(tmp_path, "rb") as fh:

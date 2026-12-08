@@ -47,6 +47,7 @@
   "/api/web_vuln_cache": ["DELETE", "GET"],
   "/api/web_vuln_cache/releases": ["GET"],
   "/api/wiki/file_content": ["POST"],
+  "/api/wiki/import": ["POST"],
   "/api/wiki/page/edit/stream": ["POST"],
   "/api/wiki/search": ["GET"],
   "/api/wiki_cache": ["DELETE", "GET", "POST"],

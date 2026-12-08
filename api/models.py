@@ -132,15 +132,15 @@ class WikiExportRequest(BaseModel):
     web_vuln_report: Optional[Dict[str, Any]] = Field(None, description="Optional website security report dict to include in the export")
     include_web_vulns: bool = Field(False, description="Include the website security report in the export")
     # 🗂️ hdwreader-only: full page hierarchy, dropped by the other formats.
-    sections: Optional[List[WikiSection]] = Field(None, description="Wiki section tree (hdwreader only)")
-    root_sections: Optional[List[str]] = Field(None, description="Top-level section ids (hdwreader only)")
-    description: Optional[str] = Field(None, description="Wiki description (hdwreader only)")
-    language: Optional[str] = Field(None, description="Wiki language code (hdwreader only)")
-    provider: Optional[str] = Field(None, description="LLM provider used to generate the wiki (hdwreader only)")
-    model: Optional[str] = Field(None, description="LLM model used to generate the wiki (hdwreader only)")
-    repo_type: Optional[str] = Field(None, description="Repository type: github/gitlab/bitbucket/website/local (hdwreader only)")
-    owner: Optional[str] = Field(None, description="Repository owner, or 'website' for a crawled site (hdwreader only)")
-    repo: Optional[str] = Field(None, description="Repository name, or site hostname (hdwreader only)")
+    sections: Optional[List[WikiSection]] = Field(None, description="Wiki section tree (hdwreader and zim)")
+    root_sections: Optional[List[str]] = Field(None, description="Top-level section ids (hdwreader and zim)")
+    description: Optional[str] = Field(None, description="Wiki description (hdwreader and zim)")
+    language: Optional[str] = Field(None, description="Wiki language code (hdwreader and zim)")
+    provider: Optional[str] = Field(None, description="LLM provider used to generate the wiki (hdwreader and zim)")
+    model: Optional[str] = Field(None, description="LLM model used to generate the wiki (hdwreader and zim)")
+    repo_type: Optional[str] = Field(None, description="Repository type: github/gitlab/bitbucket/website/local (hdwreader and zim)")
+    owner: Optional[str] = Field(None, description="Repository owner, or 'website' for a crawled site (hdwreader and zim)")
+    repo: Optional[str] = Field(None, description="Repository name, or site hostname (hdwreader and zim)")
 
 
 class PageEditRequest(BaseModel):

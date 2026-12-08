@@ -21,6 +21,7 @@ from api.routers.sources import router as sources_router
 from api.routers.storage import router as storage_router
 from api.routers.wiki import router as wiki_router
 from api.routers.wiki_discovery import router as wiki_discovery_router
+from api.routers.wiki_import import router as wiki_import_router
 from api.routers.zim import router as zim_router
 from api.security import authorize_websocket
 from api.services.security_cache import read_vuln_cache, read_web_vuln_cache
@@ -46,6 +47,7 @@ app.include_router(scans_router)
 app.include_router(sources_router)
 app.include_router(storage_router)
 app.include_router(wiki_router)
+app.include_router(wiki_import_router)
 app.include_router(wiki_discovery_router)
 app.include_router(zim_router)
 app.add_api_route("/chat/completions/stream", chat_completions_stream, methods=["POST"])

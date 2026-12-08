@@ -465,6 +465,80 @@ export default function Home() {
     }
   };
 
+  // "Import wiki export": restores a wiki from any of the formats the wiki
+  // page's Export menu produces (Markdown, JSON, Obsidian vault .zip,
+  // HackDeepWikiReader bundle, MediaWiki XML, .zim). The file is uploaded,
+  // detected by content on the backend (api/wiki_import.py) and saved as a
+  // new release of that wiki, so it then opens like any generated wiki.
+  const [isWikiImportModalOpen, setIsWikiImportModalOpen] = useState(false);
+  const [wikiImportFile, setWikiImportFile] = useState<File | null>(null);
+  const [wikiImportLanguage, setWikiImportLanguage] = useState('');
+  const [isWikiImporting, setIsWikiImporting] = useState(false);
+  const [wikiImportError, setWikiImportError] = useState<string | null>(null);
+  const [wikiImportResult, setWikiImportResult] = useState<{
+    format: string;
+    owner: string;
+    repo: string;
+    repo_type: string;
+    repo_url: string;
+    language: string;
+    version: number;
+    title: string;
+    page_count: number;
+    restored_reports: string[];
+    notes: string[];
+  } | null>(null);
+
+  const closeWikiImportModal = () => {
+    setIsWikiImportModalOpen(false);
+    setWikiImportFile(null);
+    setWikiImportError(null);
+    setWikiImportResult(null);
+  };
+
+  const handleImportWikiExport = async () => {
+    if (!wikiImportFile) {
+      setWikiImportError('Choose an exported wiki file first.');
+      return;
+    }
+    setIsWikiImporting(true);
+    setWikiImportError(null);
+    setWikiImportResult(null);
+    try {
+      const params = new URLSearchParams({ filename: wikiImportFile.name });
+      if (wikiImportLanguage) params.set('language', wikiImportLanguage);
+      const response = await fetch(`/api/wiki/import?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: wikiImportFile,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || data.error || `Import failed (${response.status})`);
+      }
+      setWikiImportResult(data);
+      setProjectsListKey((k) => k + 1);
+    } catch (e: unknown) {
+      setWikiImportError(e instanceof Error ? e.message : 'Import failed');
+    } finally {
+      setIsWikiImporting(false);
+    }
+  };
+
+  const openImportedWiki = () => {
+    if (!wikiImportResult) return;
+    const query = new URLSearchParams({
+      type: wikiImportResult.repo_type,
+      language: wikiImportResult.language,
+    });
+    if (wikiImportResult.repo_url && /^https?:\/\//.test(wikiImportResult.repo_url)) {
+      query.set('repo_url', wikiImportResult.repo_url);
+    }
+    const href = `/${encodeURIComponent(wikiImportResult.owner)}/${encodeURIComponent(wikiImportResult.repo)}?${query.toString()}`;
+    closeWikiImportModal();
+    router.push(href);
+  };
+
   // Sync the language context with the selectedLanguage state
   useEffect(() => {
     setLanguage(selectedLanguage);
@@ -911,9 +985,121 @@ export default function Home() {
             >
               Import fanwiki XML (MediaWiki export)
             </button>
+            <span className="text-[var(--muted)] text-xs">•</span>
+            <button
+              type="button"
+              onClick={() => {
+                setWikiImportFile(null);
+                setWikiImportError(null);
+                setWikiImportResult(null);
+                setIsWikiImportModalOpen(true);
+              }}
+              className="text-sm text-[var(--muted)] hover:text-[var(--accent-primary)] underline underline-offset-2 transition-colors"
+              title="Markdown, JSON, Obsidian vault, HackDeepWikiReader, MediaWiki XML or .zim"
+            >
+              Import wiki export
+            </button>
           </div>
           {rescanMessage && (
             <p className="text-center text-xs text-[var(--muted)] mt-1">{rescanMessage}</p>
+          )}
+
+          {isWikiImportModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <div className="bg-[var(--card-bg)] border border-[var(--border-color)] rounded-lg shadow-custom w-full max-w-md p-6 card-japanese">
+                <h3 className="text-lg font-semibold text-[var(--foreground)] mb-2">
+                  Import wiki export
+                </h3>
+                <p className="text-xs text-[var(--muted)] mb-3">
+                  Restore a wiki from a file made with the wiki page&apos;s Export menu. It is saved
+                  as a new release of that wiki and opens like any generated one.
+                </p>
+                <ul className="text-xs text-[var(--muted)] mb-4 list-disc pl-5 space-y-0.5">
+                  <li><b>HackDeepWikiReader</b> (.hdwreader) and <b>.zim</b>: exact, including sections; .hdwreader also restores its security reports</li>
+                  <li><b>JSON</b> and <b>Obsidian vault</b> (.zip): every page with its source files</li>
+                  <li><b>Markdown</b> (.md) and <b>MediaWiki XML</b>: page text only, best-effort</li>
+                </ul>
+
+                {!wikiImportResult && (
+                  <>
+                    <label className="block text-xs font-medium text-[var(--foreground)] mb-1">Export file</label>
+                    <input
+                      type="file"
+                      accept=".md,.markdown,.json,.zip,.hdwreader,.xml,.zim"
+                      onChange={(e) => {
+                        setWikiImportFile(e.target.files?.[0] ?? null);
+                        setWikiImportError(null);
+                      }}
+                      disabled={isWikiImporting}
+                      className="block w-full text-sm text-[var(--foreground)] mb-3 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border file:border-[var(--border-color)] file:bg-transparent file:text-[var(--foreground)]"
+                    />
+                    <label className="block text-xs font-medium text-[var(--foreground)] mb-1">Language</label>
+                    <select
+                      value={wikiImportLanguage}
+                      onChange={(e) => setWikiImportLanguage(e.target.value)}
+                      disabled={isWikiImporting}
+                      className="input-japanese block w-full px-3 py-2 border-[var(--border-color)] rounded-lg bg-transparent text-[var(--foreground)] mb-2"
+                    >
+                      <option value="">From the file (default if it has none)</option>
+                      {Object.entries(supportedLanguages).map(([code, name]) => (
+                        <option key={code} value={code}>{name}</option>
+                      ))}
+                    </select>
+                  </>
+                )}
+
+                {isWikiImporting && (
+                  <p className="text-xs text-[var(--muted)] mb-2">Importing {wikiImportFile?.name}…</p>
+                )}
+                {wikiImportError && (
+                  <div className="text-[var(--highlight)] text-xs mb-2">{wikiImportError}</div>
+                )}
+                {wikiImportResult && (
+                  <div className="p-3 rounded-lg bg-[var(--background)] border border-[var(--border-color)] text-xs text-[var(--foreground)] space-y-1">
+                    <p>
+                      Imported <b>{wikiImportResult.title}</b> ({wikiImportResult.page_count} pages,{' '}
+                      {wikiImportResult.format}) as release v{wikiImportResult.version} of{' '}
+                      <code>{wikiImportResult.owner}/{wikiImportResult.repo}</code> ({wikiImportResult.repo_type}, {wikiImportResult.language}).
+                    </p>
+                    {wikiImportResult.restored_reports.length > 0 && (
+                      <p>Restored security report(s): {wikiImportResult.restored_reports.join(', ')}.</p>
+                    )}
+                    {wikiImportResult.notes.map((note) => (
+                      <p key={note} className="text-[var(--muted)]">{note}</p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 mt-4">
+                  <button
+                    type="button"
+                    onClick={closeWikiImportModal}
+                    className="px-4 py-2 rounded-lg text-sm text-[var(--foreground)] hover:bg-[var(--background)] transition-colors"
+                    disabled={isWikiImporting}
+                  >
+                    {wikiImportResult ? 'Close' : 'Cancel'}
+                  </button>
+                  {wikiImportResult ? (
+                    <button
+                      type="button"
+                      onClick={openImportedWiki}
+                      className="btn-japanese px-4 py-2 rounded-lg text-sm"
+                    >
+                      Open wiki
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleImportWikiExport}
+                      className="btn-japanese px-4 py-2 rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isWikiImporting || !wikiImportFile}
+                    >
+                      {isWikiImporting ? 'Importing…' : 'Import'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
 
           {isZimModalOpen && (
