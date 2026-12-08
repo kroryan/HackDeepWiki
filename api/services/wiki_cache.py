@@ -6,11 +6,11 @@ import json
 import logging
 import os
 import re
-import shutil
 import tempfile
 from typing import Optional
 
 from api.data_root import get_data_root
+from api.fs_remove import remove_tree
 from api.models import WikiCacheData, WikiCacheRequest
 from api.storage import repo_key
 from api.storage.wiki_search import index_wiki_cache
@@ -51,7 +51,10 @@ def delete_local_repo_clone(repo_type: str, owner: str, repo: str) -> None:
         clone_dir = os.path.join(root_path, "repos", name)
         database_file = os.path.join(root_path, "databases", f"{name}.pkl")
         if os.path.isdir(clone_dir):
-            shutil.rmtree(clone_dir, ignore_errors=True)
+            try:
+                remove_tree(clone_dir)
+            except OSError as exc:
+                logger.warning("Could not delete local clone %s: %s", clone_dir, exc)
         if os.path.isfile(database_file):
             os.remove(database_file)
 

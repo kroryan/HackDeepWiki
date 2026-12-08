@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 from typing import Optional
 from urllib.parse import quote, urlparse, urlunparse
@@ -29,6 +28,7 @@ from requests.exceptions import RequestException
 from api import code_splitter  # noqa: F401
 from api.config import DEFAULT_EXCLUDED_DIRS, DEFAULT_EXCLUDED_FILES, configs
 from api.data_root import get_data_root as get_adalflow_default_root_path
+from api.fs_remove import has_checkout, remove_tree
 from api.git_exe import git_executable
 from api.network_policy import validate_outbound_url
 from api.ollama_patch import OllamaDocumentProcessor
@@ -251,12 +251,12 @@ async def clone_repo_with_progress(repo_url: str, local_path: str, repo_type: st
         commits pushed to the remote since the first clone (this repo is
         never git-pulled otherwise -- see DatabaseManager._create_repo).
     """
-    if force and os.path.exists(local_path):
+    if os.path.exists(local_path) and (force or not has_checkout(local_path)):
         if on_progress:
             await on_progress({"phase": "Refreshing clone", "percent": 0})
-        shutil.rmtree(local_path, ignore_errors=True)
+        remove_tree(local_path)
 
-    if os.path.exists(local_path) and os.listdir(local_path):
+    if has_checkout(local_path):
         if on_progress:
             await on_progress({"phase": "Using existing clone", "percent": 100})
         return
@@ -359,9 +359,9 @@ def get_repo_structure(repo_url: str, repo_type: str, access_token: str = None, 
         fresh. See clone_repo_with_progress.
     """
     local_dir = _local_clone_dir(repo_url, repo_type)
-    if force and os.path.isdir(local_dir):
-        shutil.rmtree(local_dir, ignore_errors=True)
-    if not (os.path.isdir(local_dir) and os.listdir(local_dir)):
+    if os.path.isdir(local_dir) and (force or not has_checkout(local_dir)):
+        remove_tree(local_dir)
+    if not has_checkout(local_dir):
         download_repo(repo_url, local_dir, repo_type, access_token)
     tree, readme_content = _walk_repo_tree(local_dir)
     return {
@@ -1243,9 +1243,12 @@ class DatabaseManager:
                 # Check if the repository directory already exists and is not empty
                 if force and os.path.exists(save_repo_dir):
                     logger.info(f"Force refresh requested: removing existing clone at {save_repo_dir} to re-clone fresh.")
-                    shutil.rmtree(save_repo_dir, ignore_errors=True)
+                    remove_tree(save_repo_dir)
+                elif os.path.exists(save_repo_dir) and not has_checkout(save_repo_dir):
+                    logger.warning(f"Clone at {save_repo_dir} has no checked-out files (interrupted clone or failed delete); re-cloning.")
+                    remove_tree(save_repo_dir)
 
-                if not (os.path.exists(save_repo_dir) and os.listdir(save_repo_dir)):
+                if not has_checkout(save_repo_dir):
                     # Only download if the repository doesn't exist or is empty
                     download_repo(repo_url_or_path, save_repo_dir, repo_type, access_token)
                 else:
